@@ -614,6 +614,18 @@ def drop_stale_clip_rows(rows, stale_clips, replaced=None):
             and r.get("filename") not in replaced]
 
 
+def save_decoder_results(results_json, decoder_results, robustness_results):
+    """Atomically write the sibling decoders file (temp + rename, so a crash
+    mid-dump can't truncate the previous good copy)."""
+    path = f"{results_json}.decoders.json"
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump({"decoder_results": decoder_results,
+                   "decoder_robustness_results": robustness_results}, f, indent=2)
+    os.replace(tmp, path)
+    return path
+
+
 def load_all_saved_results(json_paths):
     """Loads and aggregates encoder, decoder, and robustness results from JSON files."""
     loaded_encoders = []
@@ -1025,6 +1037,10 @@ def main():
                     else:
                         print(f"  Decoder tasks for {decoder.name} satisfied from cache/reuse.")
 
+            # Checkpoint before the (long, fragile) timing pass so a crash there
+            # cannot discard the decode/MOS work; --resume reloads this file.
+            save_decoder_results(args.results_json, decoder_results, decoder_robustness_results)
+
             if args.speed_iterations == 0:
                 for row in decoder_results:
                     for key in ("speed_best_ms", "speed_median_ms", "speed_timing", "speed_protocol"):
@@ -1146,12 +1162,7 @@ def main():
     # external consumers. Persist decoder data to a sibling file instead of
     # reshaping args.results_json.
     if run_decoders and decoders:
-        decoders_json_path = f"{args.results_json}.decoders.json"
-        with open(decoders_json_path, "w") as f:
-            json.dump({
-                "decoder_results": decoder_results,
-                "decoder_robustness_results": decoder_robustness_results,
-            }, f, indent=2)
+        decoders_json_path = save_decoder_results(args.results_json, decoder_results, decoder_robustness_results)
         print(f"==> Decoder results saved to {decoders_json_path}")
 
     # Muxer benchmark: times faam vs ffmpeg vs MP4Box on the largest ADTS

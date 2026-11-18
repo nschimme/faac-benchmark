@@ -640,10 +640,17 @@ def time_decode_once(decoder, bitstream_input, output_dir):
         res, seconds, rss = measure_peak_ram(command, env=decoder.get_run_env() or None)
         if res.returncode != 0 or not os.path.exists(scratch):
             raise RuntimeError(f"Decode failed ({res.returncode}): {res.stderr!r}")
-        info = sf.info(scratch)
+        # A decoder can exit 0 yet leave a WAV the strict parser rejects
+        # (e.g. a header declaring more data than was written). That is a
+        # failed timing for this job, not a reason to abort the whole run.
+        try:
+            info = sf.info(scratch)
+            pcm_bytes = wav_pcm_info(scratch)["pcm_bytes"]
+        except (ValueError, sf.LibsndfileError) as exc:
+            raise RuntimeError(f"Decoder wrote an unreadable WAV ({os.path.getsize(scratch)} bytes): {exc}") from exc
         return {"milliseconds": seconds * 1000.0, "peak_rss_kb": rss,
                 "command": command, "output_bytes": os.path.getsize(scratch),
-                "pcm_bytes": wav_pcm_info(scratch)["pcm_bytes"],
+                "pcm_bytes": pcm_bytes,
                 "output_info": {"rate": info.samplerate, "channels": info.channels,
                                 "frames": info.frames, "subtype": info.subtype}}
     finally:
