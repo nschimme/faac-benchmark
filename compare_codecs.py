@@ -462,8 +462,18 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
 def auto_detect_saved_json_files(explicit_results_json):
     """Auto-detects saved JSON result files in the current working directory and results/."""
     json_paths = []
+    seen = set()
+
+    def add(path):
+        # Compare real paths: "x.json" and "./x.json" are the same file, and
+        # loading it twice doubles every row (and then writes that back).
+        real = os.path.realpath(path)
+        if real not in seen:
+            seen.add(real)
+            json_paths.append(path)
+
     if explicit_results_json and os.path.exists(explicit_results_json):
-        json_paths.append(explicit_results_json)
+        add(explicit_results_json)
 
     search_dirs = [".", "results"]
     for d in search_dirs:
@@ -471,8 +481,7 @@ def auto_detect_saved_json_files(explicit_results_json):
             for fname in os.listdir(d):
                 if fname.endswith(".json") and not fname.endswith(".decoders.json"):
                     full_p = os.path.join(d, fname)
-                    if full_p not in json_paths:
-                        json_paths.append(full_p)
+                    add(full_p)
     return json_paths
 
 
