@@ -31,7 +31,7 @@ inputs:
     required: false
     default: 'false'
   gates:
-    description: 'Comma-separated gate names allowed to fail (mos, footprint, throughput, bd_rate, haze, decoder, gapless)'
+    description: 'Comma-separated gate names allowed to fail (mos, footprint, throughput, bd_rate, haze, decoder, gapless, stereo)'
     required: false
     default: ''
   footprint-allow:
