@@ -240,7 +240,8 @@ class Phase3BackfillTests(unittest.TestCase):
                  mock.patch.object(phase3_stereo, "corpus_dir", return_value=ref_dir), \
                  mock.patch.object(phase3_stereo, "resolve_scoring_decoder", return_value=("decoder", None)), \
                  mock.patch.object(phase3_stereo, "get_aac_path", return_value=aac), \
-                 mock.patch.object(phase3_stereo, "decode_audio", side_effect=[ref, ref]), \
+                 mock.patch.object(phase3_stereo, "decode_audio", side_effect=[ref]), \
+                 mock.patch.object(phase3_stereo, "decode_audio_info", return_value=(ref, "decoder")), \
                  mock.patch.object(phase3_stereo, "WorkerPool", InlinePool), \
                  mock.patch.object(phase3_stereo.concurrent.futures, "as_completed", side_effect=lambda fs: list(fs)), \
                  mock.patch.object(phase3_stereo, "pre_echo_metrics", return_value=metric([3.0])) as pre, \

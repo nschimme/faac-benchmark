@@ -29,6 +29,14 @@ Stereo fidelity measures how accurately an encoder preserves the spatial soundst
 - **Scale**: $1.0$ represents perfect spatial imaging relative to the uncompressed reference.
 - **Interpretation**: Higher values indicate truer stereo imaging. A positive delta ($\Delta > 0$) means the candidate encoder preserved stereo separation and spatial depth better than the baseline.
 
+### High-frequency left/right coherence (report only)
+
+The frame coherence above is a broadband, time-domain figure, so the low band dominates it. Noise substitution acts above 12 kHz, where a decoder fills each channel of a pair with its own noise and a nearly mono band loses its image. The summary therefore also reports, per band (5-8, 8-12 and 12-16 kHz), the mean over one-second windows of the difference between the reference's and the decode's magnitude-squared left/right coherence. It is a report-only line, not a gate.
+
+- **Delta**: the reduction in that error against the baseline; positive means the candidate is closer to the source.
+- **Decoder**: the line names the decoder that scored each side. A decoder that ignores a stereo tool shows no change, and a requested decoder that fails is scored through FFmpeg and recorded as `<decoder>->ffmpeg`, so check the name before reading the number.
+- **Limits**: it has no listener anchor. In IgorC's 128 kbps AAC-LC test it rank-correlated with his grades, but it was confounded with the encoder family and ranked Apple and FDK better than FFmpeg's new encoder on `fatboy`, where listeners rate them worse.
+
 ---
 
 ## Transient Fidelity & Attack Preservation

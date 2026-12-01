@@ -61,7 +61,7 @@ import hashlib
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import fftconvolve, resample_poly
+from scipy.signal import coherence, fftconvolve, resample_poly
 
 from config import SCENARIOS
 from utils import (get_aac_path, wav_conv, get_cached_ref_wav, scenario_channels, corpus_dir,
@@ -74,13 +74,17 @@ from codec_bench.decoders import get_decoder_instance, resolve_scoring_decoder
 FRAME = 2400
 
 
-def decode_audio(path, tmpdir, tag, rate=48000, channels=2, decoder=None):
-    """Decode/transcode any audio file to 48 kHz 16-bit wav with specified channels."""
+def decode_audio_info(path, tmpdir, tag, rate=48000, channels=2, decoder=None):
+    """Decode/transcode any audio file to 48 kHz 16-bit wav with specified channels.
+
+    Returns (wav path or None, name of what actually decoded it). A requested decoder that fails
+    falls back to FFmpeg, which is reported as '<tool>->ffmpeg' so a score never silently comes
+    from a decoder other than the one asked for."""
     out = os.path.join(tmpdir, f"{tag}.wav")
     if not decoder or decoder.tool_id == "ffmpeg_aac" or tag == "ref":
         if wav_conv(path, out, rate=rate, channels=channels):
-            return out
-        return None
+            return out, "ffmpeg"
+        return None, None
 
     requires_adts = getattr(decoder, "requires_adts", False)
     bitstream_input = path
@@ -100,13 +104,17 @@ def decode_audio(path, tmpdir, tag, rate=48000, channels=2, decoder=None):
         res_dec = subprocess.run(cmd_dec, capture_output=True, text=True, env=decoder.get_run_env() or None)
         if res_dec.returncode == 0 and os.path.exists(raw_dec_wav):
             if wav_conv(raw_dec_wav, out, rate=rate, channels=channels):
-                return out
+                return out, decoder.tool_id
     except Exception:
         pass
 
     if wav_conv(path, out, rate=rate, channels=channels):
-        return out
-    return None
+        return out, f"{decoder.tool_id}->ffmpeg"
+    return None, None
+
+
+def decode_audio(path, tmpdir, tag, rate=48000, channels=2, decoder=None):
+    return decode_audio_info(path, tmpdir, tag, rate, channels, decoder)[0]
 
 
 def read_audio_channels(path):
@@ -169,11 +177,10 @@ def coherence_vectorized(L, R, frame_size):
     return sum_LR / den
 
 
-def coherence_error(ref_path, deg_path):
-    """Mean per-frame |coherence(ref) - coherence(deg)| across channel pairs, time-aligned.
-    Note: Lower error is better. Reporting layers invert this to Fidelity (1.0 - error).
-
-    Returns None if the reference is mono (no inter-channel image to measure)."""
+def aligned_pair(ref_path, deg_path):
+    """Reference and decode as sample arrays on the reference's rate, with the codec delay
+    removed and both cut to the shorter length. None if either is empty, the reference has
+    one channel, or all its channels are identical (no image to measure)."""
     r_data = read_audio_channels(ref_path)
     d_data = read_audio_channels(deg_path)
 
@@ -203,7 +210,19 @@ def coherence_error(ref_path, deg_path):
     m = min(len(r_data), len(d_data))
     if m == 0:
         return None
-    r_data, d_data = r_data[:m, :], d_data[:m, :]
+    return r_data[:m, :], d_data[:m, :], r_rate
+
+
+def coherence_error(ref_path, deg_path):
+    """Mean per-frame |coherence(ref) - coherence(deg)| across channel pairs, time-aligned.
+    Note: Lower error is better. Reporting layers invert this to Fidelity (1.0 - error).
+
+    Returns None if the reference is mono (no inter-channel image to measure)."""
+    aligned = aligned_pair(ref_path, deg_path)
+    if aligned is None:
+        return None
+    r_data, d_data, _ = aligned
+    ch = r_data.shape[1]
 
     # Determine channel pairs (e.g. Front L/R and Surround Ls/Rs for 5.1 surround)
     if ch >= 6:
@@ -234,6 +253,42 @@ def coherence_error(ref_path, deg_path):
     return float(np.mean(pair_errs)) if pair_errs else None
 
 
+# The frame coherence above is a broadband, time-domain figure, so the low band decides it. Noise
+# substitution acts above 12 kHz, where it leaves the image of a near-mono band independent in the
+# two channels, so the high bands are scored on their own.
+HF_COHERENCE_BANDS = ((5000, 8000), (8000, 12000), (12000, 16000))
+
+
+def band_coherence_error(ref_path, deg_path, bands=HF_COHERENCE_BANDS, window_s=1.0):
+    """Per band, the mean over one-second windows of |msc(ref) - msc(deg)|, where msc is the
+    magnitude-squared coherence between the front left and right channels averaged across the
+    band. Lower is better. Bands are not combined, and a band above the Nyquist rate scores None.
+
+    Returns None if the reference has no image to measure (see aligned_pair). The coherence is
+    taken within each decode, so it barely depends on the delay estimate; the delay is removed
+    only so that windows cover the same material."""
+    aligned = aligned_pair(ref_path, deg_path)
+    if aligned is None:
+        return None
+    r_data, d_data, rate = aligned
+    win = int(window_s * rate)
+    if len(r_data) < win:
+        return None
+
+    def band_msc(x):
+        f, c = coherence(x[:, 0], x[:, 1], fs=rate, nperseg=1024)
+        return [float(c[(f >= lo) & (f < hi)].mean()) if lo < rate / 2 else None for lo, hi in bands]
+
+    errs = [[] for _ in bands]
+    for start in range(0, len(r_data) - win + 1, win):
+        r_msc = band_msc(r_data[start:start + win])
+        d_msc = band_msc(d_data[start:start + win])
+        for i, (a, b) in enumerate(zip(r_msc, d_msc)):
+            if a is not None and b is not None:
+                errs[i].append(abs(a - b))
+    return {f"{lo}-{hi}": (float(np.mean(e)) if e else None) for (lo, hi), e in zip(bands, errs)}
+
+
 def reference_key(entry, external_data_dir):
     """Identity of a row's reference WAV: (filename, channels, corpus directory).
 
@@ -258,22 +313,27 @@ def compute_single(key, aac_path, ref_wav_path, external_data_dir, ref_path=None
                 missing = ({"pre_echo_metric_version": PRE_ECHO_METRIC_VERSION,
                             "post_onset_metric_version": POST_ONSET_METRIC_VERSION,
                             "pre_echo_error": "reference WAV unavailable"} if want_pre_echo else None)
-                return key, None, None, missing
+                return key, None, None, missing, None
             ref_wav = decode_audio(ref_path, td, "ref", channels=channels)
 
-        deg_wav = decode_audio(aac_path, td, "deg", channels=channels, decoder=decoder)
+        deg_wav, deg_decoder = decode_audio_info(aac_path, td, "deg", channels=channels, decoder=decoder)
         if not ref_wav or not deg_wav:
             missing = ({"pre_echo_metric_version": PRE_ECHO_METRIC_VERSION,
                         "post_onset_metric_version": POST_ONSET_METRIC_VERSION,
                         "pre_echo_error": "reference or decoded WAV unavailable"} if want_pre_echo else None)
-            return key, None, None, missing
+            return key, None, None, missing, None
 
         ic = None
+        bands = None
         if want_ic:
             try:
                 ic = coherence_error(ref_wav, deg_wav)
             except Exception as e:
                 print(f"  coherence error for {key}: {e}")
+            try:
+                bands = {"ic_bands": band_coherence_error(ref_wav, deg_wav), "ic_decoder": deg_decoder}
+            except Exception as e:
+                print(f"  band coherence error for {key}: {e}")
 
         centroid_ms = None
         if want_transient:
@@ -303,7 +363,7 @@ def compute_single(key, aac_path, ref_wav_path, external_data_dir, ref_path=None
                             "post_onset_metric_version": POST_ONSET_METRIC_VERSION,
                             "pre_echo_error": str(e)}
 
-        return key, ic, centroid_ms, pre_echo
+        return key, ic, centroid_ms, pre_echo, bands
 
 
 def main():
@@ -347,7 +407,7 @@ def main():
         # content scored in audio mode.
         if scenario_channels(SCENARIOS.get(v.get("scenario"), {})) < 2:
             return False
-        if want_ic and v.get("ic_err") is None:
+        if want_ic and (v.get("ic_err") is None or "ic_bands" not in v):
             return True
         if want_transient and (v.get("attack_centroid_ms") is None or not has_current_post_onset(v)):
             return True
@@ -381,6 +441,7 @@ def main():
         return
 
     ic_results = {}
+    band_results = {}
     centroid_results = {}
     pre_echo_results = {}
     with tempfile.TemporaryDirectory() as ref_cache_dir:
@@ -407,7 +468,7 @@ def main():
                     args.external_data_dir,
                     os.path.join(corpus_dir(SCENARIOS.get(entry.get("scenario"), {}), args.external_data_dir), entry.get("filename", "")),
                     ref_cache_dir,
-                    want_ic and entry.get("ic_err") is None,
+                    want_ic and (entry.get("ic_err") is None or "ic_bands" not in entry),
                     want_transient and entry.get("attack_centroid_ms") is None,
                     scenario_channels(SCENARIOS.get(entry.get("scenario"), {})),
                     decoder_inst,
@@ -417,9 +478,11 @@ def main():
             }
             total = len(futures)
             for i, fut in enumerate(concurrent.futures.as_completed(futures)):
-                key, ic, centroid_ms, pre_echo = fut.result()
+                key, ic, centroid_ms, pre_echo, bands = fut.result()
                 if ic is not None:
                     ic_results[key] = ic
+                if bands is not None:
+                    band_results[key] = bands
                 if centroid_ms is not None:
                     centroid_results[key] = centroid_ms
                 if pre_echo is not None and not (
@@ -433,6 +496,9 @@ def main():
     for key, ic in ic_results.items():
         if key in matrix:
             matrix[key]["ic_err"] = ic
+    for key, bands in band_results.items():
+        if key in matrix:
+            matrix[key].update(bands)
     for key, centroid_ms in centroid_results.items():
         if key in matrix:
             matrix[key]["attack_centroid_ms"] = centroid_ms

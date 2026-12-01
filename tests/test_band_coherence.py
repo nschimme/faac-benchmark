@@ -1,0 +1,77 @@
+"""band_coherence_error scores the left/right image per band, apart from the broadband figure."""
+
+import os
+import sys
+import tempfile
+import unittest
+import wave
+
+import numpy as np
+from scipy.signal import butter, sosfiltfilt
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from phase3_stereo import band_coherence_error
+
+RATE = 44100
+HF = "12000-16000"
+
+
+def noise(seed, seconds=4):
+    rng = np.random.default_rng(seed)
+    sos = butter(6, [4000, 17000], btype="band", fs=RATE, output="sos")
+    return sosfiltfilt(sos, rng.standard_normal(RATE * seconds))
+
+
+def write(path, pcm):
+    pcm = np.clip(pcm * 3000, -32768, 32767).astype("<i2")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(pcm.tobytes())
+
+
+def score(ref, deg, tmp):
+    r, d = os.path.join(tmp, "ref.wav"), os.path.join(tmp, "deg.wav")
+    write(r, ref)
+    write(d, deg)
+    return band_coherence_error(r, d)
+
+
+class BandCoherence(unittest.TestCase):
+    def setUp(self):
+        base = noise(1)
+        # A source that is nearly mono in every band.
+        self.ref = np.stack([base + 0.1 * noise(2), base + 0.1 * noise(3)], axis=1)
+
+    def test_identical_decode_scores_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for value in score(self.ref, self.ref, tmp).values():
+                self.assertAlmostEqual(value, 0.0, places=6)
+
+    def test_independent_noise_in_place_of_a_coherent_band_scores_high(self):
+        deg = np.stack([noise(11), noise(12)], axis=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = score(self.ref, deg, tmp)
+        self.assertGreater(result[HF], 0.5)
+
+    def test_a_pure_delay_changes_nothing_material(self):
+        delayed = np.roll(self.ref, 300, axis=0)
+        delayed[:300] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            for value in score(self.ref, delayed, tmp).values():
+                self.assertLess(value, 0.02)
+
+    def test_a_mono_reference_has_no_image(self):
+        mono = np.stack([self.ref[:, 0], self.ref[:, 0]], axis=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(score(mono, self.ref, tmp))
+
+    def test_same_streams_score_the_same(self):
+        deg = np.stack([noise(11), noise(12)], axis=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(score(self.ref, deg, tmp), score(self.ref, deg, tmp))
+
+
+if __name__ == "__main__":
+    unittest.main()
