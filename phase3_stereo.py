@@ -64,7 +64,7 @@ import soundfile as sf
 from scipy.signal import coherence, fftconvolve, resample_poly
 
 from config import SCENARIOS
-from utils import (get_aac_path, wav_conv, get_cached_ref_wav, scenario_channels, corpus_dir,
+from utils import (get_aac_path, wav_conv, wav_conv_backend, get_cached_ref_wav, scenario_channels, corpus_dir,
                    WorkerPool, start_orphan_watchdog, loudest_window_start)
 from transient import (PRE_ECHO_METRIC_VERSION, POST_ONSET_METRIC_VERSION, attack_centroid_deltas,
                        has_current_post_onset, has_current_pre_echo, pre_echo_metrics)
@@ -77,14 +77,18 @@ FRAME = 2400
 def decode_audio_info(path, tmpdir, tag, rate=48000, channels=2, decoder=None):
     """Decode/transcode any audio file to 48 kHz 16-bit wav with specified channels.
 
-    Returns (wav path or None, name of what actually decoded it). A requested decoder that fails
-    falls back to FFmpeg, which is reported as '<tool>->ffmpeg' so a score never silently comes
-    from a decoder other than the one asked for."""
+    Returns (wav path or None, name of what actually decoded it): 'ffmpeg', 'faad2' (wav_conv's
+    fallback for AAC) or the requested tool. A requested decoder that fails is reported as
+    '<tool>->ffmpeg' or '<tool>->faad2', so a score never silently comes from a decoder other
+    than the one asked for."""
     out = os.path.join(tmpdir, f"{tag}.wav")
     if not decoder or decoder.tool_id == "ffmpeg_aac" or tag == "ref":
-        if wav_conv(path, out, rate=rate, channels=channels):
-            return out, "ffmpeg"
-        return None, None
+        backend = wav_conv_backend(path, out, rate=rate, channels=channels)
+        if not backend:
+            return None, None
+        if decoder and tag != "ref" and backend != "ffmpeg":
+            return out, f"{decoder.tool_id}->{backend}"
+        return out, backend
 
     requires_adts = getattr(decoder, "requires_adts", False)
     bitstream_input = path
@@ -108,8 +112,9 @@ def decode_audio_info(path, tmpdir, tag, rate=48000, channels=2, decoder=None):
     except Exception:
         pass
 
-    if wav_conv(path, out, rate=rate, channels=channels):
-        return out, f"{decoder.tool_id}->ffmpeg"
+    backend = wav_conv_backend(path, out, rate=rate, channels=channels)
+    if backend:
+        return out, f"{decoder.tool_id}->{backend}"
     return None, None
 
 
@@ -264,6 +269,10 @@ def band_coherence_error(ref_path, deg_path, bands=HF_COHERENCE_BANDS, window_s=
     magnitude-squared coherence between the front left and right channels averaged across the
     band. Lower is better. Bands are not combined, and a band above the Nyquist rate scores None.
 
+    The reference alone decides what is skipped: a window where its coherence is undefined (a
+    silent channel) is left out, so every decode is scored on the same windows. A decode that is
+    undefined where the reference is not scores the largest error possible there.
+
     Returns None if the reference has no image to measure (see aligned_pair). The coherence is
     taken within each decode, so it barely depends on the delay estimate; the delay is removed
     only so that windows cover the same material."""
@@ -276,17 +285,27 @@ def band_coherence_error(ref_path, deg_path, bands=HF_COHERENCE_BANDS, window_s=
         return None
 
     def band_msc(x):
-        f, c = coherence(x[:, 0], x[:, 1], fs=rate, nperseg=1024)
-        return [float(c[(f >= lo) & (f < hi)].mean()) if lo < rate / 2 else None for lo, hi in bands]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f, c = coherence(x[:, 0], x[:, 1], fs=rate, nperseg=1024)
+        # A silent channel leaves no finite bins.
+        values = (c[(f >= lo) & (f < hi) & np.isfinite(c)] for lo, hi in bands)
+        return [float(v.mean()) if lo < rate / 2 and v.size else None for (lo, _), v in zip(bands, values)]
 
     errs = [[] for _ in bands]
     for start in range(0, len(r_data) - win + 1, win):
         r_msc = band_msc(r_data[start:start + win])
         d_msc = band_msc(d_data[start:start + win])
         for i, (a, b) in enumerate(zip(r_msc, d_msc)):
-            if a is not None and b is not None:
-                errs[i].append(abs(a - b))
+            if a is not None:
+                errs[i].append(abs(a - b) if b is not None else max(a, 1.0 - a))
     return {f"{lo}-{hi}": (float(np.mean(e)) if e else None) for (lo, hi), e in zip(bands, errs)}
+
+
+def bands_pending(entry):
+    """True if a row has no band scores, or holds a non-finite one that needs rescoring."""
+    if "ic_bands" not in entry:
+        return True
+    return any(v is not None and not math.isfinite(v) for v in (entry["ic_bands"] or {}).values())
 
 
 def reference_key(entry, external_data_dir):
@@ -407,7 +426,7 @@ def main():
         # content scored in audio mode.
         if scenario_channels(SCENARIOS.get(v.get("scenario"), {})) < 2:
             return False
-        if want_ic and (v.get("ic_err") is None or "ic_bands" not in v):
+        if want_ic and (v.get("ic_err") is None or bands_pending(v)):
             return True
         if want_transient and (v.get("attack_centroid_ms") is None or not has_current_post_onset(v)):
             return True
@@ -468,7 +487,7 @@ def main():
                     args.external_data_dir,
                     os.path.join(corpus_dir(SCENARIOS.get(entry.get("scenario"), {}), args.external_data_dir), entry.get("filename", "")),
                     ref_cache_dir,
-                    want_ic and (entry.get("ic_err") is None or "ic_bands" not in entry),
+                    want_ic and (entry.get("ic_err") is None or bands_pending(entry)),
                     want_transient and entry.get("attack_centroid_ms") is None,
                     scenario_channels(SCENARIOS.get(entry.get("scenario"), {})),
                     decoder_inst,

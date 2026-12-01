@@ -10,7 +10,7 @@ import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from phase3_stereo import band_coherence_error
+from phase3_stereo import band_coherence_error, bands_pending
 
 RATE = 44100
 HF = "12000-16000"
@@ -36,6 +36,16 @@ def score(ref, deg, tmp):
     write(r, ref)
     write(d, deg)
     return band_coherence_error(r, d)
+
+
+class BandsPending(unittest.TestCase):
+    def test_missing_or_non_finite_scores_are_rescored(self):
+        self.assertTrue(bands_pending({}))
+        self.assertTrue(bands_pending({"ic_bands": {HF: float("nan"), "5000-8000": 0.1}}))
+
+    def test_finite_and_unscorable_results_are_kept(self):
+        self.assertFalse(bands_pending({"ic_bands": {HF: 0.1, "5000-8000": None}}))
+        self.assertFalse(bands_pending({"ic_bands": None}))
 
 
 class BandCoherence(unittest.TestCase):
@@ -66,6 +76,42 @@ class BandCoherence(unittest.TestCase):
         mono = np.stack([self.ref[:, 0], self.ref[:, 0]], axis=1)
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(score(mono, self.ref, tmp))
+
+    def assert_finite(self, result):
+        for value in result.values():
+            self.assertTrue(np.isfinite(value), result)
+
+    def test_a_silent_second_is_left_out(self):
+        silent = self.ref.copy()
+        silent[:RATE] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            result = score(silent, silent, tmp)
+        self.assert_finite(result)
+        self.assertAlmostEqual(result[HF], 0.0, places=6)
+
+    def test_a_silent_reference_channel_is_left_out(self):
+        silent = self.ref.copy()
+        silent[:RATE, 1] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            result = score(silent, self.ref, tmp)
+        self.assert_finite(result)
+        self.assertLess(result[HF], 0.02)
+
+    def test_a_silent_decode_scores_as_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = score(self.ref, np.zeros_like(self.ref), tmp)
+        self.assert_finite(result)
+        for value in result.values():
+            self.assertGreaterEqual(value, 0.5)
+
+    def test_a_dropout_in_the_decode_is_not_skipped(self):
+        dropped = self.ref.copy()
+        dropped[RATE:2 * RATE] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            result = score(self.ref, dropped, tmp)
+        self.assert_finite(result)
+        # One of four windows at an error of at least 0.5.
+        self.assertGreater(result[HF], 0.12)
 
     def test_same_streams_score_the_same(self):
         deg = np.stack([noise(11), noise(12)], axis=1)

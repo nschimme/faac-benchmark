@@ -1070,17 +1070,22 @@ def _wav_conv_ffmpeg(input_path, output_path, rate=None, channels=None):
         print(f"FFmpeg conversion failed for {input_path}: {e}", file=sys.stderr)
         return False
 
-def wav_conv(input_path, output_path, rate=None, channels=None):
-    """Converts audio to WAV using FFmpeg (with FAAD2 fallback for AAC/M4A/MP4 files)."""
+def wav_conv_backend(input_path, output_path, rate=None, channels=None):
+    """Converts audio to WAV using FFmpeg (with FAAD2 fallback for AAC/M4A/MP4 files).
+    Returns "ffmpeg" or "faad2" for whichever produced the WAV, or None if neither did."""
     if _wav_conv_ffmpeg(input_path, output_path, rate, channels):
-        return True
+        return "ffmpeg"
 
     is_aac = input_path.lower().endswith((".aac", ".m4a", ".mp4"))
     if is_aac:
         if _wav_conv_faad(input_path, output_path, rate, channels):
-            return True
+            return "faad2"
 
-    return False
+    return None
+
+def wav_conv(input_path, output_path, rate=None, channels=None):
+    """wav_conv_backend for callers that only need to know whether it worked."""
+    return wav_conv_backend(input_path, output_path, rate, channels) is not None
 
 def input_signature(path):
     """Content fingerprint of an input clip (size + SHA-256 prefix), recorded on

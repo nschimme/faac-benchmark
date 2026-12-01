@@ -5,10 +5,12 @@ import sys
 import tempfile
 import unittest
 import wave
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import utils
 from phase3_stereo import decode_audio_info, decode_audio
 
 
@@ -62,6 +64,21 @@ class DecodeAudioInfo(unittest.TestCase):
             self.assertEqual(decode_audio_info(src, tmp, "deg")[1], "ffmpeg")
             decoder = FakeDecoder("fake_dec", ["false"])
             self.assertEqual(decode_audio_info(src, tmp, "ref", decoder=decoder)[1], "ffmpeg")
+
+    def test_the_faad2_fallback_is_named(self):
+        def faad(src, dst, rate, channels):
+            write_wav(dst)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(utils, "_wav_conv_ffmpeg", return_value=False), \
+             mock.patch.object(utils, "_wav_conv_faad", side_effect=faad):
+            src = os.path.join(tmp, "a.m4a")
+            self.assertEqual(decode_audio_info(src, tmp, "deg")[1], "faad2")
+            for tool in ("fake_dec", "ffmpeg_aac"):
+                decoder = FakeDecoder(tool, ["false"])
+                self.assertEqual(decode_audio_info(src, tmp, "deg", decoder=decoder)[1], f"{tool}->faad2")
+                self.assertEqual(decode_audio_info(src, tmp, "ref", decoder=decoder)[1], "faad2")
 
     def test_decode_audio_still_returns_the_path(self):
         with tempfile.TemporaryDirectory() as tmp:
