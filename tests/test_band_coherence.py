@@ -38,14 +38,23 @@ def score(ref, deg, tmp):
     return band_coherence_error(r, d)
 
 
+def row(bands, decoder="faad3"):
+    return {"ic_bands": bands, "ic_decoder": decoder}
+
+
+def all_bands(**changed):
+    return {**{"5000-8000": 0.1, "8000-12000": 0.2, HF: 0.3}, **changed}
+
+
 class BandsPending(unittest.TestCase):
-    def test_missing_or_non_finite_scores_are_rescored(self):
-        self.assertTrue(bands_pending({}))
-        self.assertTrue(bands_pending({"ic_bands": {HF: float("nan"), "5000-8000": 0.1}}))
+    def test_missing_or_incomplete_results_are_rescored(self):
+        for entry in ({}, {"ic_bands": all_bands()}, row(all_bands(), None), row({}), row({HF: 0.1}),
+                      row(all_bands(**{HF: float("nan")}))):
+            self.assertTrue(bands_pending(entry), entry)
 
     def test_finite_and_unscorable_results_are_kept(self):
-        self.assertFalse(bands_pending({"ic_bands": {HF: 0.1, "5000-8000": None}}))
-        self.assertFalse(bands_pending({"ic_bands": None}))
+        for entry in (row(all_bands()), row(all_bands(**{HF: None})), row(None)):
+            self.assertFalse(bands_pending(entry), entry)
 
 
 class BandCoherence(unittest.TestCase):

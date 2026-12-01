@@ -302,10 +302,16 @@ def band_coherence_error(ref_path, deg_path, bands=HF_COHERENCE_BANDS, window_s=
 
 
 def bands_pending(entry):
-    """True if a row has no band scores, or holds a non-finite one that needs rescoring."""
-    if "ic_bands" not in entry:
+    """True if a row's band scores need computing: they or the decoder name are missing, a band
+    is absent, or a score is non-finite. A None score, or None for all bands, means unscorable."""
+    if "ic_bands" not in entry or entry.get("ic_decoder") is None:
         return True
-    return any(v is not None and not math.isfinite(v) for v in (entry["ic_bands"] or {}).values())
+    bands = entry["ic_bands"]
+    if bands is None:
+        return False
+    if any(f"{lo}-{hi}" not in bands for lo, hi in HF_COHERENCE_BANDS):
+        return True
+    return any(v is not None and not math.isfinite(v) for v in bands.values())
 
 
 def reference_key(entry, external_data_dir):
@@ -321,7 +327,7 @@ def reference_key(entry, external_data_dir):
 
 def compute_single(key, aac_path, ref_wav_path, external_data_dir, ref_path=None,
                     ref_cache_dir=None, want_ic=True, want_transient=True, channels=2, decoder=None,
-                    want_pre_echo=True):
+                    want_pre_echo=True, want_bands=True):
     with tempfile.TemporaryDirectory() as td:
         if ref_wav_path and os.path.exists(ref_wav_path):
             ref_wav = ref_wav_path
@@ -349,6 +355,7 @@ def compute_single(key, aac_path, ref_wav_path, external_data_dir, ref_path=None
                 ic = coherence_error(ref_wav, deg_wav)
             except Exception as e:
                 print(f"  coherence error for {key}: {e}")
+        if want_bands:
             try:
                 bands = {"ic_bands": band_coherence_error(ref_wav, deg_wav), "ic_decoder": deg_decoder}
             except Exception as e:
@@ -487,11 +494,12 @@ def main():
                     args.external_data_dir,
                     os.path.join(corpus_dir(SCENARIOS.get(entry.get("scenario"), {}), args.external_data_dir), entry.get("filename", "")),
                     ref_cache_dir,
-                    want_ic and (entry.get("ic_err") is None or bands_pending(entry)),
+                    want_ic and entry.get("ic_err") is None,
                     want_transient and entry.get("attack_centroid_ms") is None,
                     scenario_channels(SCENARIOS.get(entry.get("scenario"), {})),
                     decoder_inst,
                     want_transient and not has_current_post_onset(entry),
+                    want_ic and bands_pending(entry),
                 ): k
                 for k, (entry, aac_path) in resolved.items()
             }
@@ -531,8 +539,16 @@ def main():
                 matrix[key].pop(field, None)
             matrix[key].update(pre_echo)
 
-    with open(args.results_json, "w") as f:
-        json.dump(data, f, indent=2)
+    # Replace the file only once the new content is fully written, so an interrupted run
+    # cannot leave truncated results behind.
+    tmp = args.results_json + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, args.results_json)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     print("Phase 3 (stereo image / transient fidelity) complete.")
 
 
