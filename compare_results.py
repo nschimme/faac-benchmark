@@ -18,6 +18,7 @@
 """
 
 import json
+import math
 import sys
 import os
 import argparse
@@ -611,6 +612,10 @@ def analyze_pair(base_file, cand_file):
         "ic_delta_sum": 0,
         "ic_count": 0,
         "worst_ic_regression": (0, "N/A"),
+        # Per-band left/right coherence (report only): band -> [sum of deltas, count].
+        "hfc": {},
+        "hfc_base_decoders": set(),
+        "hfc_cand_decoders": set(),
         "tp_reduction": 0,
         "lib_size_chg": 0,
         "lib_text_chg": 0,
@@ -756,6 +761,22 @@ def analyze_pair(base_file, cand_file):
                 suite_results["scenario_stats"][scenario]["ic_count"] += 1
                 if ic_delta < suite_results["worst_ic_regression"][0]:
                     suite_results["worst_ic_regression"] = (ic_delta, display_name)
+
+            # Per-band coherence error, 5-16 kHz. Positive delta = the candidate is closer to the
+            # source. The decoder that scored each side is kept so a fallback stays visible.
+            o_bands, b_bands = o.get("ic_bands"), b.get("ic_bands")
+            if o_bands and b_bands:
+                scored = False
+                for band_name, o_val in o_bands.items():
+                    b_val = b_bands.get(band_name)
+                    if all(v is not None and math.isfinite(v) for v in (o_val, b_val)):
+                        band_acc = suite_results["hfc"].setdefault(band_name, [0.0, 0])
+                        band_acc[0] += b_val - o_val
+                        band_acc[1] += 1
+                        scored = True
+                if scored:
+                    suite_results["hfc_base_decoders"].add(b.get("ic_decoder") or "unknown")
+                    suite_results["hfc_cand_decoders"].add(o.get("ic_decoder") or "unknown")
 
             o_md5 = o.get("md5", "")
             b_md5 = b.get("md5", "")
@@ -1056,6 +1077,7 @@ def aggregate_suite_metrics(items):
     total_clip_wins = total_clip_losses = 0
     total_ic_delta = total_ic_count = 0
     worst_ic_regression = (0, "N/A")
+    hfc, hfc_base_decoders, hfc_cand_decoders = {}, set(), set()
     total_tp_reduction = total_lib_chg = total_lib_text_chg = total_lib_rodata_chg = 0
     total_bitrate_chg = total_bitrate_count = 0
     total_bitrate_acc_sum = total_bitrate_acc_count = total_bitrate_bias_sum = 0
@@ -1085,6 +1107,12 @@ def aggregate_suite_metrics(items):
         total_ic_count += data["ic_count"]
         if data["worst_ic_regression"][0] < worst_ic_regression[0]:
             worst_ic_regression = data["worst_ic_regression"]
+        for band_name, (band_sum, band_n) in data.get("hfc", {}).items():
+            band_acc = hfc.setdefault(band_name, [0.0, 0])
+            band_acc[0] += band_sum
+            band_acc[1] += band_n
+        hfc_base_decoders |= data.get("hfc_base_decoders", set())
+        hfc_cand_decoders |= data.get("hfc_cand_decoders", set())
         total_tp_reduction += data["tp_reduction"]
         total_lib_chg += data["lib_size_chg"]
         total_lib_text_chg += data.get("lib_text_chg", 0)
@@ -1143,6 +1171,8 @@ def aggregate_suite_metrics(items):
         "total_decode_errors": total_decode_errors,
         "total_ic_delta": total_ic_delta, "total_ic_count": total_ic_count,
         "worst_ic_regression": worst_ic_regression,
+        "hfc": hfc, "hfc_base_decoders": hfc_base_decoders,
+        "hfc_cand_decoders": hfc_cand_decoders,
         "avg_tp_reduction": avg_tp_reduction,
         "avg_lib_chg": avg_lib_chg, "avg_lib_text_chg": avg_lib_text_chg,
         "avg_lib_rodata_chg": avg_lib_rodata_chg,
@@ -1298,6 +1328,20 @@ def render_summary_table(metrics, mos_label, rc_mode, include_transients=True):
             lines.append(f"| **Stereo Fidelity Δ** | {avg_ic_delta:+.4f} {ic_icon} |")
         if metrics["worst_ic_regression"][0] < -0.005:
             lines.append(f"| **Worst Stereo Drop** | {metrics['worst_ic_regression'][0]:+.4f} ({metrics['worst_ic_regression'][1]}) |")
+    # Report only: a decoder that ignores a stereo tool shows no change here, so the decoder is named.
+    def band_label(name):
+        lo, hi = (int(v) // 1000 for v in name.split("-"))
+        return f"{lo}-{hi}"
+
+    # Zero is shown too (+ 0.0 turns -0.000 into +0.000): it is the result for an ignored tool.
+    hfc_cells = [f"{band_label(name)} kHz {round(band_acc[0] / band_acc[1], 3) + 0.0:+.3f}"
+                 for name, band_acc in sorted(metrics.get("hfc", {}).items(), key=lambda kv: int(kv[0].split("-")[0]))
+                 if band_acc[1]]
+    if hfc_cells:
+        base, cand = (", ".join(sorted(metrics.get(key, set()))) or "unknown"
+                      for key in ("hfc_base_decoders", "hfc_cand_decoders"))
+        decoders = base if base == cand else f"base {base} / candidate {cand}"
+        lines.append(f"| **HF L/R Coherence Δ** (report only, error reduction; decoder: {decoders}) | {'; '.join(hfc_cells)} |")
 
     # Transient detail belongs in per-rate reports, not the consolidated rollup.
     trans_block = metrics.get("transients", {})
