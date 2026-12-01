@@ -35,7 +35,7 @@ The frame coherence above is a broadband, time-domain figure, so the low band do
 
 - **Delta**: the reduction in that error against the baseline; positive means the candidate is closer to the source.
 - **Decoder**: the line names the decoder that scored each side. A decoder that ignores a stereo tool shows no change, and a requested decoder that fails is scored through FFmpeg and recorded as `<decoder>->ffmpeg`, so check the name before reading the number.
-- **Limits**: it has no listener anchor. In IgorC's 128 kbps AAC-LC test it rank-correlated with his grades, but it was confounded with the encoder family and ranked Apple and FDK better than FFmpeg's new encoder on `fatboy`, where listeners rate them worse.
+- **Limits**: in IgorC's 128 kbps AAC-LC listening test (12 clips, five encoders) the mean of the three bands rank-correlated with the listener's grades at +0.70 [0.43, 0.86] (pooled within-clip Spearman, clip-bootstrap 95% interval), against +0.77 for benchmark MOS. Without FFmpeg's twoloop encoder it was +0.54 against +0.63. Among Apple and FDK alone it was +0.37 [-0.15, +0.75] against +0.11 [-0.26, +0.44]; neither interval excludes zero. It is confounded with the encoder family, and on `fatboy` it ranked Apple and FDK better than FFmpeg's new encoder, where the listener rates them worse. It is a diagnostic, not a quality score.
 
 ---
 
