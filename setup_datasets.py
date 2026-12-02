@@ -49,6 +49,10 @@ DATASETS = {
         "url": "https://github.com/nschimme/Kamedo2PLT2012/archive/refs/tags/Kamedo2PLT2012.zip",
         "name": "Kamedo2 Personal Listening Test (2012)"
     },
+    "IgorCPLT2011-96kbps": {
+        "url": "https://github.com/nschimme/IgorCPLT2011-96kbps/archive/refs/tags/IgorCPLT2011-96kbps.zip",
+        "name": "Public AAC Listening Test @ 96 kbps (July 2011)"
+    },
     "FFmpeg51": {
         "url": "https://samples.mplayerhq.hu/A-codecs/lossless/6_Channel_ID.wav",
         "name": "FFmpeg 5.1 Surround Reference Sample",
@@ -318,12 +322,14 @@ def setup_audio_51():
 
 
 # Clips in the newer listening-test sets that are the same recording as one
-# already supplied by PMLT2014/SoundExpert, found offline by content (the names
-# and cuts differ) with scripts/find_duplicate_clips.py and committed in
-# duplicate_clips.json so setup never has to re-derive them. Each entry is
-# "replace" (the lossless FLAC supersedes the older clip: it is built under its
-# own name and the older clip is left out of every corpus) or "skip" (the FLAC
-# is left out and the older clip kept). "matches" names the older clip.
+# already supplied by PMLT2014/SoundExpert or by an earlier listening-test set,
+# found offline by content (the names and cuts differ) with
+# scripts/find_duplicate_clips.py and committed in duplicate_clips.json so setup
+# never has to re-derive them. Each entry is "replace" (the lossless FLAC
+# supersedes the older clip: it is built under its own name and the older clip
+# is left out of every corpus) or "skip" (the FLAC is left out and the older
+# clip kept). "matches" names the older clip, or the earlier set's FLAC
+# ("Set/file.flac") when that FLAC is the one kept.
 DUPLICATES_FILE = os.path.join(SCRIPT_DIR, "duplicate_clips.json")
 
 
@@ -345,7 +351,22 @@ def source_info(path):
         return dur, chans, 0
 
 
-MUSIC_DATASETS = ["PMLT2014", "SoundExpert", "IgorCPBLT2020", "Kamedo2PLT2012"]
+# A set may list the clips it contributes; the rest of its reference FLACs are
+# left out of every corpus. Modern encoders are near-transparent on most of the
+# IgorC 2011 test, and a clip they all handle alike says nothing about any one
+# of them. A clip is built only where the encoders disagree: the spread (standard
+# deviation) of faac, FDK, Apple and FFmpeg, all LC, at 64 kbps is above the
+# upper quartile (0.239) of the 77 clips already in the corpus, measured on the
+# same four encoders. 07 (92nd percentile), 10 (87th) and 12 (82nd) clear it; 19
+# (60th) and 08 (51st) do not. A set absent here contributes every clip.
+CLIP_INCLUDE = {
+    "IgorCPLT2011-96kbps": [
+        "07_i_want_to_break_free.flac", "10_jerkin_back_n_forth.flac",
+        "12_three_cowboy_songs.flac",
+    ],
+}
+
+MUSIC_DATASETS = ["PMLT2014", "SoundExpert", "IgorCPBLT2020", "Kamedo2PLT2012", "IgorCPLT2011-96kbps"]
 
 
 def music_sources():
@@ -357,7 +378,7 @@ def music_sources():
     Only the top-level reference FLACs of the listening-test sets are used:
     IgorCPBLT2020 also ships a lossy encode of each clip per codec in
     subfolders, which would be measuring other encoders' artifacts as reference
-    material. A clip that duplicates an earlier one (duplicate_clips.json) either
+    material. A set listed in CLIP_INCLUDE contributes only those clips. A clip that duplicates an earlier one (duplicate_clips.json) either
     supersedes it (the older clip is dropped from the list) or is skipped, so
     each recording is scored once.
     """
@@ -367,9 +388,12 @@ def music_sources():
         sources[os.path.basename(wav)] = wav
     for wav in soundexpert_wav_files(os.path.join(TEMP_DIR, "SoundExpert-SoundExpert")):
         sources[os.path.basename(wav)] = wav
-    for zip_name in ("IgorCPBLT2020", "Kamedo2PLT2012"):
+    for zip_name in ("IgorCPBLT2020", "Kamedo2PLT2012", "IgorCPLT2011-96kbps"):
         src_dir = os.path.join(TEMP_DIR, f"{zip_name}-{zip_name}")
+        include = CLIP_INCLUDE.get(zip_name)
         for filename in sorted(f for f in os.listdir(src_dir) if f.endswith(".flac")):
+            if include is not None and filename not in include:
+                continue
             dupe = dupes.get(f"{zip_name}/{filename}")
             if dupe and dupe["action"] == "skip":
                 print(f"  Skipping {filename} (duplicate of {dupe['matches']}).")
