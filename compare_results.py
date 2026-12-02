@@ -240,6 +240,100 @@ def check_bd_rate(suite_results, base, cand):
         add_gate(suite_results, "bd_rate", "pass", detail)
 
 
+def check_stereo_axis(suite_results, base, cand):
+    """Report how far each build's decoded left/right image is from the source's, as its own axis.
+
+    MOS is monaural, so it cannot see a stereo image change in either direction; folding the two
+    into one score would hide the trade. This compares builds across a rate ladder in PS-ICC
+    steps (see scripts/stereo_axis.py), on every decoder both builds carry a score for, so a
+    change only a spec-following decoder realises is not credited on its own.
+
+    A decision gate. The noise floor (MDE_STEPS) decides what is worth showing: a build that moves an
+    LC ladder's image by more than it gets one row, and warns when the image is farther on either
+    decoder. A change that moves the image and the rate in opposite directions, either way, is a trade
+    for the reader to decide. A hard fail (FAIL_STEPS) exists in the code but is not set: the whole gap
+    between FAAC and Apple is under twice the floor, and accepted quantizer changes move this axis by
+    about that much, so no line above detection would fail anything a real regression produces and
+    not block normal work. VBR only ever warns until its own noise floor has been measured, and an HE
+    ladder is never gated.
+    """
+    try:
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts"))
+        import stereo_axis as sa
+        analysis = sa.analyze(base.get("matrix", {}), cand.get("matrix", {}))
+    except Exception as e:
+        add_gate(suite_results, "stereo", "skip", f"failed: {e}")
+        return
+
+    suite_results["stereo_axis"] = analysis
+    if not any("ic_icc" in rec for rec in base.get("matrix", {}).values()):
+        add_gate(suite_results, "stereo", "skip", "the baseline results carry no stereo scores")
+        return
+    lc = [lad for lad in analysis["ladders"] if lad["lc"]]
+    if not lc:
+        add_gate(suite_results, "stereo", "skip", "no LC ladder with enough rungs and stereo scores")
+        return
+
+    mde = sa.MDE_STEPS
+    improved, regressed, parts = [], [], []
+    failing, traded_back = [], []
+    bd_mean = {(seg["corpus"], seg["object_type"]): seg["stats"]["mean"]
+               for seg in suite_results.get("bd_rate_segments", []) if seg.get("stats")}
+    for lad in lc:
+        cells = []
+        for decoder, res in sorted(lad["decoders"].items()):
+            if res["aggregate"] is None:
+                continue
+            agg = res["aggregate"]
+            word = "closer" if agg > mde else "farther" if agg < -mde else "unchanged"
+            if word == "closer":
+                improved.append(decoder)
+            elif word == "farther":
+                regressed.append(decoder)
+            cells.append((decoder, word, agg, res["lead"]))
+        if cells:
+            aggs = {d: a for d, _, a, _ in cells}
+            if {d for d, w, _, _ in cells if w == "farther"}:
+                bd = bd_mean.get((lad["corpus"], lad["object_type"]))
+                if bd is not None and bd <= -BD_RATE_WARN_PCT:
+                    traded_back.append(lad["corpus"])
+                elif sa.FAIL_STEPS is not None and all(aggs.get(d, 0) < -sa.FAIL_STEPS for d in ("faad3", "ffmpeg")):
+                    failing.append(lad["corpus"])
+            by_word = {}
+            for decoder, word, agg, lead in cells:
+                where = f" ({sa.band_label(lead)})" if word != "unchanged" else ""
+                by_word.setdefault(word, []).append(f"{decoder} {agg + 0.0:+.2f}{where}")
+            order = ("closer", "unchanged", "farther")
+            parts.append((lad["corpus"].removeprefix("audio_"),
+                          ", ".join(f"{word} on {' / '.join(items)}"
+                                    for word, items in sorted(by_word.items(), key=lambda kv: order.index(kv[0])))))
+    if not parts:
+        add_gate(suite_results, "stereo", "skip", "no LC ladder has a band that both builds delivered")
+        return
+
+    # A second ladder (44.1 and 48 kHz) needs its name or the row cannot be read.
+    text = "; ".join(t if len(parts) == 1 else f"{name}: {t}" for name, t in parts)
+    bd_gate = next((g["status"] for g in suite_results["gates"] if g["name"] == "bd_rate"), None)
+    if regressed:
+        enforced = suite_results.get("rate_control_mode", "abr") in ("abr", "cbr")
+        if failing and enforced:
+            status, detail = "fail", f"farther from the source: {text}"
+        elif traded_back and not failing:
+            status, detail = "warn", f"a trade, needs a decision: image {text}, but bd_rate improved"
+        else:
+            status, detail = "warn", f"farther from the source: {text}"
+    elif improved and bd_gate in ("warn", "fail"):
+        status, detail = "warn", f"a trade, needs a decision: {text}, but bd_rate is {bd_gate}"
+    else:
+        status, detail = "pass", text
+    add_gate(suite_results, "stereo", status, detail)
+    if status == "warn":
+        suite_results["stereo_row"] = f"{detail} ⚠️"
+    elif improved:
+        suite_results["stereo_row"] = f"{text} 🎧"
+
+
 def check_footprint(suite_results, base, cand):
     """Gate .text + .rodata + .data of the release shared library.
 
@@ -489,7 +583,7 @@ def _gapless_tagged(case):
 
 # Gates that earn a report line only when something is wrong. The decision stays
 # in the gates list of the results either way.
-QUIET_GATES = {"gapless"}
+QUIET_GATES = {"gapless", "stereo"}
 
 
 def gate_is_reported(gate):
@@ -612,10 +706,8 @@ def analyze_pair(base_file, cand_file):
         "ic_delta_sum": 0,
         "ic_count": 0,
         "worst_ic_regression": (0, "N/A"),
-        # Per-band left/right coherence (report only): band -> [sum of deltas, count].
-        "hfc": {},
-        "hfc_base_decoders": set(),
-        "hfc_cand_decoders": set(),
+        "stereo_axis": None,
+        "stereo_row": None,
         "tp_reduction": 0,
         "lib_size_chg": 0,
         "lib_text_chg": 0,
@@ -761,22 +853,6 @@ def analyze_pair(base_file, cand_file):
                 suite_results["scenario_stats"][scenario]["ic_count"] += 1
                 if ic_delta < suite_results["worst_ic_regression"][0]:
                     suite_results["worst_ic_regression"] = (ic_delta, display_name)
-
-            # Per-band coherence error, 5-16 kHz. Positive delta = the candidate is closer to the
-            # source. The decoder that scored each side is kept so a fallback stays visible.
-            o_bands, b_bands = o.get("ic_bands"), b.get("ic_bands")
-            if o_bands and b_bands:
-                scored = False
-                for band_name, o_val in o_bands.items():
-                    b_val = b_bands.get(band_name)
-                    if all(v is not None and math.isfinite(v) for v in (o_val, b_val)):
-                        band_acc = suite_results["hfc"].setdefault(band_name, [0.0, 0])
-                        band_acc[0] += b_val - o_val
-                        band_acc[1] += 1
-                        scored = True
-                if scored:
-                    suite_results["hfc_base_decoders"].add(b.get("ic_decoder") or "unknown")
-                    suite_results["hfc_cand_decoders"].add(o.get("ic_decoder") or "unknown")
 
             o_md5 = o.get("md5", "")
             b_md5 = b.get("md5", "")
@@ -970,6 +1046,7 @@ def analyze_pair(base_file, cand_file):
     check_footprint(suite_results, base, cand)
     check_throughput(suite_results, base, cand)
     check_bd_rate(suite_results, base, cand)
+    check_stereo_axis(suite_results, base, cand)
     check_haze(suite_results, base, cand)
     check_decoder(suite_results, base, cand)
     check_gapless(suite_results, base, cand)
@@ -1077,7 +1154,7 @@ def aggregate_suite_metrics(items):
     total_clip_wins = total_clip_losses = 0
     total_ic_delta = total_ic_count = 0
     worst_ic_regression = (0, "N/A")
-    hfc, hfc_base_decoders, hfc_cand_decoders = {}, set(), set()
+    stereo_rows = []
     total_tp_reduction = total_lib_chg = total_lib_text_chg = total_lib_rodata_chg = 0
     total_bitrate_chg = total_bitrate_count = 0
     total_bitrate_acc_sum = total_bitrate_acc_count = total_bitrate_bias_sum = 0
@@ -1107,12 +1184,8 @@ def aggregate_suite_metrics(items):
         total_ic_count += data["ic_count"]
         if data["worst_ic_regression"][0] < worst_ic_regression[0]:
             worst_ic_regression = data["worst_ic_regression"]
-        for band_name, (band_sum, band_n) in data.get("hfc", {}).items():
-            band_acc = hfc.setdefault(band_name, [0.0, 0])
-            band_acc[0] += band_sum
-            band_acc[1] += band_n
-        hfc_base_decoders |= data.get("hfc_base_decoders", set())
-        hfc_cand_decoders |= data.get("hfc_cand_decoders", set())
+        if data.get("stereo_row") and data["stereo_row"] not in stereo_rows:
+            stereo_rows.append(data["stereo_row"])
         total_tp_reduction += data["tp_reduction"]
         total_lib_chg += data["lib_size_chg"]
         total_lib_text_chg += data.get("lib_text_chg", 0)
@@ -1171,8 +1244,7 @@ def aggregate_suite_metrics(items):
         "total_decode_errors": total_decode_errors,
         "total_ic_delta": total_ic_delta, "total_ic_count": total_ic_count,
         "worst_ic_regression": worst_ic_regression,
-        "hfc": hfc, "hfc_base_decoders": hfc_base_decoders,
-        "hfc_cand_decoders": hfc_cand_decoders,
+        "stereo_rows": stereo_rows,
         "avg_tp_reduction": avg_tp_reduction,
         "avg_lib_chg": avg_lib_chg, "avg_lib_text_chg": avg_lib_text_chg,
         "avg_lib_rodata_chg": avg_lib_rodata_chg,
@@ -1328,20 +1400,10 @@ def render_summary_table(metrics, mos_label, rc_mode, include_transients=True):
             lines.append(f"| **Stereo Fidelity Δ** | {avg_ic_delta:+.4f} {ic_icon} |")
         if metrics["worst_ic_regression"][0] < -0.005:
             lines.append(f"| **Worst Stereo Drop** | {metrics['worst_ic_regression'][0]:+.4f} ({metrics['worst_ic_regression'][1]}) |")
-    # Report only: a decoder that ignores a stereo tool shows no change here, so the decoder is named.
-    def band_label(name):
-        lo, hi = (int(v) // 1000 for v in name.split("-"))
-        return f"{lo}-{hi}"
-
-    # Zero is shown too (+ 0.0 turns -0.000 into +0.000): it is the result for an ignored tool.
-    hfc_cells = [f"{band_label(name)} kHz {round(band_acc[0] / band_acc[1], 3) + 0.0:+.3f}"
-                 for name, band_acc in sorted(metrics.get("hfc", {}).items(), key=lambda kv: int(kv[0].split("-")[0]))
-                 if band_acc[1]]
-    if hfc_cells:
-        base, cand = (", ".join(sorted(metrics.get(key, set()))) or "unknown"
-                      for key in ("hfc_base_decoders", "hfc_cand_decoders"))
-        decoders = base if base == cand else f"base {base} / candidate {cand}"
-        lines.append(f"| **HF L/R Coherence Δ** (report only, error reduction; decoder: {decoders}) | {'; '.join(hfc_cells)} |")
+    # One row, and only when the image moved by more than the measurement can fake or a trade needs
+    # a decision; the per-band, per-rung figures stay in the collapsed details.
+    if metrics.get("stereo_rows"):
+        lines.append(f"| **Stereo image** | {' / '.join(metrics['stereo_rows'])} |")
 
     # Transient detail belongs in per-rate reports, not the consolidated rollup.
     trans_block = metrics.get("transients", {})
@@ -1896,6 +1958,41 @@ def main():
                             f"| {seg['corpus']} / {ot} | {len(seg['rungs'])} | "
                             f"{st['n']} | {st['mean']:+.3f}% | {st['median']:+.3f}% |")
                     for note in data.get("bd_rate_notes", []):
+                        report.append(f"- {note}")
+
+                # The stereo image, every band and rung, for a reader who wants to see why the
+                # summary says what it says. Positive = closer to the source.
+                stereo = data.get("stereo_axis")
+                if stereo and stereo.get("ladders"):
+                    import stereo_axis as sa
+                    report.append("\n**Stereo image vs source, by band** (PS-ICC steps; positive = candidate closer; "
+                                  "each cell is the ladder figure, then its per-rung values; the aggregate is the "
+                                  "mean of the gated bands both builds delivered)")
+                    for lad in stereo["ladders"]:
+                        ot = lad["object_type"] or "pooled"
+                        decoders = sorted(lad["decoders"])
+                        report.append(f"\n_{lad['corpus']} / {ot}_")
+                        report.append("| Band | " + " | ".join(decoders) + " |")
+                        report.append("| :--- | " + " | ".join(":---:" for _ in decoders) + " |")
+                        for band in sa.BANDS:
+                            cells = []
+                            for d in decoders:
+                                r = lad["decoders"][d]["bands"].get(band)
+                                if r is None:
+                                    cells.append("n/a")
+                                elif not r["included"]:
+                                    cells.append("not comparable")
+                                else:
+                                    cells.append(f"{r['bd'] + 0.0:+.3f} ({' '.join(f'{x + 0.0:+.2f}' for x in r['per_rung'])})")
+                            label = sa.band_label(band) + ("" if sa.is_gated(band) else " (not gated)")
+                            report.append(f"| {label} | " + " | ".join(cells) + " |")
+                        report.append("| **aggregate** | " + " | ".join(
+                            "n/a" if lad["decoders"][d]["aggregate"] is None else f"**{lad['decoders'][d]['aggregate'] + 0.0:+.3f}**"
+                            for d in decoders) + " |")
+                        shifts = next((r["rate_shift"] for d in decoders for r in lad["decoders"][d]["bands"].values()), None)
+                        if shifts:
+                            report.append("bitrate Δ per rung: " + " ".join(f"{100 * x + 0.0:+.1f}%" for x in shifts))
+                    for note in stereo.get("notes", []):
                         report.append(f"- {note}")
 
                 if data.get("object_movers") and not rendered_object_movers:

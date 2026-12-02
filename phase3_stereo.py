@@ -61,7 +61,7 @@ import hashlib
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import coherence, fftconvolve, resample_poly
+from scipy.signal import coherence, csd, fftconvolve, resample_poly, welch
 
 from config import SCENARIOS
 from utils import (get_aac_path, wav_conv, wav_conv_backend, get_cached_ref_wav, scenario_channels, corpus_dir,
@@ -122,19 +122,30 @@ def decode_audio(path, tmpdir, tag, rate=48000, channels=2, decoder=None):
     return decode_audio_info(path, tmpdir, tag, rate, channels, decoder)[0]
 
 
+class UnsupportedWavFormat(ValueError):
+    """The WAV is not 16-bit integer PCM, which is all this reader understands."""
+
+
 def read_audio_channels(path):
+    """Samples as float64 on the int16 scale, shape (frames, channels). A missing or empty file
+    gives an empty array. Any other sample format raises: the stdlib reader would otherwise
+    return nothing for float WAVs and nonsense for 24-bit ones, and a score computed from that
+    looks like a real number."""
     try:
         with wave.open(path, "rb") as w:
             ch = w.getnchannels()
+            width = w.getsampwidth()
             raw = w.readframes(w.getnframes())
-        if not raw:
-            return np.array([]).reshape(0, 1)
-        a = np.frombuffer(raw, dtype=np.int16).astype(np.float64)
-        if ch >= 1:
-            return a.reshape(-1, ch)
-        return a.reshape(-1, 1)
+    except wave.Error as e:
+        raise UnsupportedWavFormat(f"{path}: {e}") from e
     except Exception:
         return np.array([]).reshape(0, 1)
+    if width != 2:
+        raise UnsupportedWavFormat(f"{path}: {8 * width}-bit samples, only 16-bit PCM is supported")
+    if not raw:
+        return np.array([]).reshape(0, 1)
+    a = np.frombuffer(raw, dtype=np.int16).astype(np.float64)
+    return a.reshape(-1, ch) if ch >= 1 else a.reshape(-1, 1)
 
 
 def wav_sample_rate(path):
@@ -258,60 +269,163 @@ def coherence_error(ref_path, deg_path):
     return float(np.mean(pair_errs)) if pair_errs else None
 
 
-# The frame coherence above is a broadband, time-domain figure, so the low band decides it. Noise
-# substitution acts above 12 kHz, where it leaves the image of a near-mono band independent in the
-# two channels, so the high bands are scored on their own.
-HF_COHERENCE_BANDS = ((5000, 8000), (8000, 12000), (12000, 16000))
+# The frame coherence above is a broadband, time-domain figure, so the low band decides it and it
+# cannot see where in the spectrum an image is lost. Noise substitution acts above 5 kHz and
+# intensity stereo or mid/side switching can act anywhere, so the whole range gets its own
+# score per band, in the units the ISO parametric-stereo tool quantises inter-channel coherence in.
+ICC_BANDS = ((200, 500), (500, 1000), (1000, 2000), (2000, 3500), (3500, 5000),
+             (5000, 8000), (8000, 12000), (12000, 16000), (16000, 20000))
+ICC_WINDOW_S = 1.0
+# A band whose source energy is this far under the window's total is not measurable noise-free;
+# only the source decides, so a decode that empties a band still scores.
+ICC_SOURCE_FLOOR_DB = 40.0
+ICC_SCHEMA = 3
+# ISO/IEC 14496-3 PS ICC quantiser levels (libfaac/ps_huff_tables.c, ps_icc_invq), index 0..7.
+# The grid is finest near +1, where listeners resolve coherence best, so one step is a
+# perceptually more even unit than a raw correlation difference.
+PS_ICC_GRID = np.array([1.0, 0.937, 0.84118, 0.60092, 0.36764, 0.0, -0.589, -1.0])
+_ICC_EPS = 1e-12
+# Above this, listeners follow the envelopes at the two ears, not the fine-structure phase, and a
+# band-summed real ICC would score an inter-channel delay (a few tens of microseconds is enough to
+# take a band from 0.98 per-bin coherence to 0.77 summed) as a loss of image. From here up the
+# score is the coherence magnitude per bin, energy-weighted across the band, which a delay does
+# not change; below it the signed real ICC the PS tool codes is kept.
+ICC_MAGNITUDE_FROM_HZ = 2000
 
 
-def band_coherence_error(ref_path, deg_path, bands=HF_COHERENCE_BANDS, window_s=1.0):
-    """Per band, the mean over one-second windows of |msc(ref) - msc(deg)|, where msc is the
-    magnitude-squared coherence between the front left and right channels averaged across the
-    band. Lower is better. Bands are not combined, and a band above the Nyquist rate scores None.
+def icc_to_steps(icc):
+    """Fractional index of a real ICC on the PS grid (0 = fully coherent, 7 = anti-phase)."""
+    return np.interp(-np.asarray(icc, dtype=float), -PS_ICC_GRID, np.arange(len(PS_ICC_GRID)))
 
-    The reference alone decides what is skipped: a window where its coherence is undefined (a
-    silent channel) is left out, so every decode is scored on the same windows. A decode that is
-    undefined where the reference is not scores the largest error possible there.
 
-    Returns None if the reference has no image to measure (see aligned_pair). The coherence is
-    taken within each decode, so it barely depends on the delay estimate; the delay is removed
-    only so that windows cover the same material."""
+def _icc_window_stats(x, rate, bands, win):
+    """Per 1 s window and band: (left energy, right energy, real cross-spectrum, energy-weighted
+    per-bin coherence magnitude), plus the window's total energy. None when the clip is shorter
+    than one window."""
+    n = len(x) // win
+    if n == 0:
+        return None
+    seg = x[:n * win]
+    left, right = seg[:, 0].reshape(n, win), seg[:, 1].reshape(n, win)
+    f, pxx = welch(left, fs=rate, nperseg=1024, axis=-1)
+    _, pyy = welch(right, fs=rate, nperseg=1024, axis=-1)
+    _, pxy = csd(left, right, fs=rate, nperseg=1024, axis=-1)
+    total = pxx.sum(axis=1) + pyy.sum(axis=1)
+    gamma = np.abs(pxy) / (np.sqrt(pxx * pyy) + 1e-30)
+    weight = pxx + pyy
+    stats = []
+    for lo, hi in bands:
+        if hi > rate / 2:
+            stats.append(None)  # not fully under Nyquist: no score, so a rate never scores half a band
+            continue
+        m = (f >= lo) & (f < hi)
+        stats.append((pxx[:, m].sum(axis=1), pyy[:, m].sum(axis=1), pxy.real[:, m].sum(axis=1),
+                      (gamma * weight)[:, m].sum(axis=1) / (weight[:, m].sum(axis=1) + 1e-30)))
+    return total, stats
+
+
+def band_icc_error(ref_path, deg_path, bands=ICC_BANDS):
+    """Per band, the mean over one-second windows of |ICC(ref) - ICC(deg)|. Below
+    ICC_MAGNITUDE_FROM_HZ, ICC is the real inter-channel coherence the PS tool codes (summed
+    cross-spectrum over the geometric mean of the channel energies, sign kept); from there up it
+    is the per-bin coherence magnitude, energy-weighted across the band, which an inter-channel
+    delay does not change. Returns {"ps": {band: steps}, "raw": {band: |dICC|},
+    "level_db": {band: decoded energy relative to the source's}}; lower error is closer to the
+    source. A band with no measurable window scores None.
+
+    Below 2 kHz sign matters: magnitude-squared coherence cannot tell a narrowed image from a
+    widened one, and an out-of-phase side channel looks coherent to it. Above it neither sign nor
+    fine-structure timing is audible, and a metric that scored them would read intensity stereo's
+    removal of a few tens of microseconds of inter-channel delay as a loss of image.
+
+    Windows are chosen by the reference alone. A decode that is undefined where the source is not
+    scores the worst error the source level allows (the far end of the grid), so a decoder cannot
+    escape the metric by emptying a band. Returns None if the reference has no image to measure
+    (see aligned_pair). The ICC is taken inside each signal, so the delay estimate only has to
+    make the windows cover the same material."""
     aligned = aligned_pair(ref_path, deg_path)
     if aligned is None:
         return None
     r_data, d_data, rate = aligned
-    win = int(window_s * rate)
-    if len(r_data) < win:
+    win = int(ICC_WINDOW_S * rate)
+    ref, deg = (_icc_window_stats(r_data, rate, bands, win), _icc_window_stats(d_data, rate, bands, win))
+    if ref is None or deg is None:
         return None
+    floor = 10 ** (-ICC_SOURCE_FLOOR_DB / 10)
+    ps, raw, level = {}, {}, {}
+    for i, (lo, hi) in enumerate(bands):
+        name = f"{lo}-{hi}"
+        ps[name] = raw[name] = level[name] = None
+        if ref[1][i] is None:
+            continue
+        ea, eb, ec, ga = ref[1][i]
+        da, db, dc, gd = deg[1][i]
+        keep = (ea > _ICC_EPS) & (eb > _ICC_EPS) & (ea + eb >= ref[0] * floor)
+        if not keep.any():
+            continue
+        defined = (da > _ICC_EPS) & (db > _ICC_EPS)
+        if lo >= ICC_MAGNITUDE_FROM_HZ:
+            r_icc, d_icc = ga, gd
+            worst_raw = np.maximum(r_icc, 1.0 - r_icc)
+            far_end = float(icc_to_steps(0.0))  # magnitudes run 0..1, so 0 is the far end
+        else:
+            r_icc = np.clip(ec / (np.sqrt(ea * eb) + _ICC_EPS), -1.0, 1.0)
+            d_icc = np.clip(dc / (np.sqrt(da * db) + _ICC_EPS), -1.0, 1.0)
+            worst_raw = np.maximum(1.0 + r_icc, 1.0 - r_icc)
+            far_end = float(len(PS_ICC_GRID) - 1)
+        r_step = icc_to_steps(r_icc)
+        raw_err = np.where(defined, np.abs(r_icc - d_icc), worst_raw)
+        ps_err = np.where(defined, np.abs(r_step - icc_to_steps(d_icc)), np.maximum(r_step, far_end - r_step))
+        ps[name] = float(ps_err[keep].mean())
+        raw[name] = float(raw_err[keep].mean())
+        # How much of the source's energy in this band the decode still carries. A lowpass or a
+        # bandwidth change empties a band without touching the image, and the comparison leaves
+        # such bands out rather than reading them as image damage.
+        level[name] = float(10 * np.log10((da[keep] + db[keep]).sum() / (ea[keep] + eb[keep]).sum() + 1e-30))
+    return {"ps": ps, "raw": raw, "level_db": level}
 
-    def band_msc(x):
-        with np.errstate(divide="ignore", invalid="ignore"):
-            f, c = coherence(x[:, 0], x[:, 1], fs=rate, nperseg=1024)
-        # A silent channel leaves no finite bins.
-        values = (c[(f >= lo) & (f < hi) & np.isfinite(c)] for lo, hi in bands)
-        return [float(v.mean()) if lo < rate / 2 and v.size else None for (lo, _), v in zip(bands, values)]
 
-    errs = [[] for _ in bands]
-    for start in range(0, len(r_data) - win + 1, win):
-        r_msc = band_msc(r_data[start:start + win])
-        d_msc = band_msc(d_data[start:start + win])
-        for i, (a, b) in enumerate(zip(r_msc, d_msc)):
-            if a is not None:
-                errs[i].append(abs(a - b) if b is not None else max(a, 1.0 - a))
-    return {f"{lo}-{hi}": (float(np.mean(e)) if e else None) for (lo, hi), e in zip(bands, errs)}
+def _is_ffmpeg_backend(name):
+    return name == "ffmpeg" or str(name).endswith("->ffmpeg")
+
+
+def icc_scores(ref_wav, deg_wav, deg_decoder, aac_path, tmpdir, channels):
+    """The stereo-axis record for one clip: the scoring decoder's band errors and FFmpeg's, so a
+    change that only a spec-following decoder realises is not credited on its own. The codec
+    family (LC or HE) is not stored here: the results matrix already carries the stream's object
+    type, which is what groups the ladders."""
+    primary = band_icc_error(ref_wav, deg_wav)
+    if primary is None:
+        return None
+    decoders = {deg_decoder: primary}
+    if _is_ffmpeg_backend(deg_decoder):
+        decoders["ffmpeg"] = primary
+    else:
+        ff_wav, ff_name = decode_audio_info(aac_path, tmpdir, "deg_ff", channels=channels, decoder=None)
+        ff = band_icc_error(ref_wav, ff_wav) if ff_wav else None
+        if ff is not None:
+            decoders[ff_name] = ff
+    return {"version": ICC_SCHEMA, "decoders": decoders}
 
 
 def bands_pending(entry):
-    """True if a row's band scores need computing: they or the decoder name are missing, a band
-    is absent, or a score is non-finite. A None score, or None for all bands, means unscorable."""
-    if "ic_bands" not in entry or entry.get("ic_decoder") is None:
+    """True if a row's stereo-axis record is missing, from an older schema, or holds a non-finite
+    score. None means unscorable (a mono reference) and is final."""
+    if "ic_icc" not in entry:
         return True
-    bands = entry["ic_bands"]
-    if bands is None:
+    rec = entry["ic_icc"]
+    if rec is None:
         return False
-    if any(f"{lo}-{hi}" not in bands for lo, hi in HF_COHERENCE_BANDS):
+    if rec.get("version") != ICC_SCHEMA or not rec.get("decoders"):
         return True
-    return any(v is not None and not math.isfinite(v) for v in bands.values())
+    for res in rec["decoders"].values():
+        for kind in ("ps", "raw", "level_db"):
+            vals = res.get(kind, {})
+            if any(f"{lo}-{hi}" not in vals for lo, hi in ICC_BANDS):
+                return True
+            if any(v is not None and not math.isfinite(v) for v in vals.values()):
+                return True
+    return False
 
 
 def reference_key(entry, external_data_dir):
@@ -357,7 +471,7 @@ def compute_single(key, aac_path, ref_wav_path, external_data_dir, ref_path=None
                 print(f"  coherence error for {key}: {e}")
         if want_bands:
             try:
-                bands = {"ic_bands": band_coherence_error(ref_wav, deg_wav), "ic_decoder": deg_decoder}
+                bands = {"ic_icc": icc_scores(ref_wav, deg_wav, deg_decoder, aac_path, td, channels)}
             except Exception as e:
                 print(f"  band coherence error for {key}: {e}")
 
