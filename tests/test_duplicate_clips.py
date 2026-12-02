@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 
 import setup_datasets as sd
-from scripts.find_duplicate_clips import peak_ncc
+from scripts.find_duplicate_clips import earlier_replacement, peak_ncc
 
 
 class DuplicateReferenceTest(unittest.TestCase):
@@ -26,7 +26,8 @@ class DuplicateReferenceTest(unittest.TestCase):
         for d, files in {"PMLT2014-PMLT2014": ["velvet.16b48k.wav", "sandman.16b48k.wav"],
                          "SoundExpert-SoundExpert": ["cst.wav"],
                          "IgorCPBLT2020-IgorCPBLT2020": ["08 velvet.flac", "03 eig.flac", "01 castanets.flac"],
-                         "Kamedo2PLT2012-Kamedo2PLT2012": []}.items():
+                         "Kamedo2PLT2012-Kamedo2PLT2012": [],
+                         "IgorCPLT2011-96kbps-IgorCPLT2011-96kbps": []}.items():
             os.makedirs(os.path.join(td, d))
             for f in files:
                 open(os.path.join(td, d, f), "w").close()
@@ -64,6 +65,15 @@ class DuplicateReferenceTest(unittest.TestCase):
         # the 48 kHz clip rather than inventing a new upsample
         self.assertFalse(sd.derives_from_original(32000, 44100))
         self.assertFalse(sd.derives_from_original(0, 44100))
+
+    def test_earlier_replacement_finds_only_replace_entries_for_that_clip(self):
+        found = {"A/castanets.flac": {"action": "replace", "matches": "cst.wav"},
+                 "A/trumpet.flac": {"action": "skip", "matches": "trumpet.wav"}}
+        self.assertEqual(earlier_replacement(found, "cst.wav"), "A/castanets.flac")
+        # skip entries never claim an older clip, and unknown clips are unclaimed
+        self.assertIsNone(earlier_replacement(found, "trumpet.wav"))
+        self.assertIsNone(earlier_replacement(found, "other.wav"))
+        self.assertIsNone(earlier_replacement({}, "cst.wav"))
 
     def test_peak_ncc_finds_excerpt_and_rejects_noise(self):
         rng = np.random.default_rng(0)

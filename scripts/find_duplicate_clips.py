@@ -4,7 +4,7 @@ Names and cuts differ between sets (the corpus clips are 48 kHz and may be
 centre-trimmed; these are full-length 44.1 kHz FLACs), so duplicates are found by
 content: a 3 s excerpt of the shorter file is cross-correlated against the
 longer at 8 kHz mono (gain- and resampler-insensitive). On the current sets
-true duplicates score 0.89-1.00 and every other pair stays below 0.25.
+true duplicates score 0.89-1.00 and every other pair stays below 0.4.
 
 Candidates are the raw dataset sources, not data/external/audio, so the result
 doesn't depend on what happens to be built locally. Writes
@@ -58,6 +58,20 @@ def peak_ncc(a, b):
     return float(np.max(num / den))
 
 
+def earlier_replacement(found, matches):
+    """The earlier new-set FLAC that already replaces the older clip `matches`,
+    or None. A clip can be superseded by only one FLAC; a later set's copy of
+    it must skip against that earlier FLAC instead."""
+    return next((k for k, d in found.items()
+                 if d["action"] == "replace" and d["matches"] == matches), None)
+
+
+def final_action(default, old_action, claimed):
+    """The action to record: a hand-set one survives a re-run, except that it
+    cannot make a second FLAC replace a clip an earlier one already owns."""
+    return "skip" if claimed else (old_action or default)
+
+
 def main():
     for name in ["PMLT2014", "SoundExpert", *FLAC_SETS]:
         sd.download_and_extract(name, sd.DATASETS[name]["url"])
@@ -88,7 +102,12 @@ def main():
                            default=(0.0, None))
                 action = "skip"   # the earlier new-set copy is kept
             if best[0] >= THRESHOLD:
-                action = old.get(key, {}).get("action", action)
+                claimed = earlier_replacement(found, best[1])
+                if claimed:
+                    # An earlier new set already supersedes this older clip; the
+                    # clip must not be replaced twice, so keep the earlier FLAC.
+                    best, action = (best[0], claimed), "skip"
+                action = final_action(action, old.get(key, {}).get("action"), claimed)
                 found[key] = {"matches": best[1], "score": round(best[0], 3),
                               "action": action}
                 print(f"{key} == {best[1]} ({best[0]:.3f}, {action})")
