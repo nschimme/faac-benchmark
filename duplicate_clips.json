@@ -15,6 +15,46 @@
       "matches": "velvet.16b48k.wav",
       "score": 1.0
     },
+    "IgorCPLT2011-96kbps/01_reunion_blues.flac": {
+      "action": "skip",
+      "matches": "Kamedo2PLT2012/25rb_.flac",
+      "score": 1.0
+    },
+    "IgorCPLT2011-96kbps/02_castanets.flac": {
+      "action": "skip",
+      "matches": "IgorCPBLT2020/01 castanets.flac",
+      "score": 0.93
+    },
+    "IgorCPLT2011-96kbps/03_berling_drug.flac": {
+      "action": "skip",
+      "matches": "IgorCPBLT2020/Berling Drug.flac",
+      "score": 1.0
+    },
+    "IgorCPLT2011-96kbps/04_enola.flac": {
+      "action": "skip",
+      "matches": "IgorCPBLT2020/05 Enola.flac",
+      "score": 1.0
+    },
+    "IgorCPLT2011-96kbps/06_toms_dinar.flac": {
+      "action": "skip",
+      "matches": "Kamedo2PLT2012/24td_.flac",
+      "score": 1.0
+    },
+    "IgorCPLT2011-96kbps/14_trumpet.flac": {
+      "action": "skip",
+      "matches": "IgorCPBLT2020/06 trumpet.flac",
+      "score": 1.0
+    },
+    "IgorCPLT2011-96kbps/15_atrain.flac": {
+      "action": "skip",
+      "matches": "Kamedo2PLT2012/12at_.flac",
+      "score": 1.0
+    },
+    "IgorCPLT2011-96kbps/17_experiencia.flac": {
+      "action": "skip",
+      "matches": "Kamedo2PLT2012/22ex_.flac",
+      "score": 1.0
+    },
     "Kamedo2PLT2012/21wa_.flac": {
       "action": "replace",
       "matches": "Waiting.16b48k.wav",

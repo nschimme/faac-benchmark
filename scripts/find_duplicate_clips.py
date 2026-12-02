@@ -29,7 +29,8 @@ import setup_datasets as sd  # noqa: E402
 RATE = 8000
 THRESHOLD = 0.8
 FLAC_SETS = {"IgorCPBLT2020": "IgorCPBLT2020-IgorCPBLT2020",
-             "Kamedo2PLT2012": "Kamedo2PLT2012-Kamedo2PLT2012"}
+             "Kamedo2PLT2012": "Kamedo2PLT2012-Kamedo2PLT2012",
+             "IgorCPLT2011-96kbps": "IgorCPLT2011-96kbps-IgorCPLT2011-96kbps"}
 
 
 def load(path):

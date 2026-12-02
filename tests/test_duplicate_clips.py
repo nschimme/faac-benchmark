@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 
 import setup_datasets as sd
-from scripts.find_duplicate_clips import earlier_replacement, peak_ncc
+from scripts.find_duplicate_clips import earlier_replacement, final_action, peak_ncc
 
 
 class DuplicateReferenceTest(unittest.TestCase):
@@ -45,6 +45,28 @@ class DuplicateReferenceTest(unittest.TestCase):
         # left out and the older cst.wav kept
         self.assertEqual(names, ["03 eig.wav", "08 velvet.wav", "cst.wav", "sandman.16b48k.wav"])
 
+    def test_music_sources_include_list_limits_a_set_to_its_named_clips(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(sd, "TEMP_DIR", td), mock.patch.object(sd, "load_duplicates", return_value={}), \
+                mock.patch.object(sd, "CLIP_INCLUDE", {"IgorCPLT2011-96kbps": ["07_a.flac"]}):
+            self._fake_zips(td)
+            for n in ("07_a.flac", "08_b.flac"):
+                open(os.path.join(td, "IgorCPLT2011-96kbps-IgorCPLT2011-96kbps", n), "w").close()
+            names = sorted(n for n, _ in sd.music_sources())
+        self.assertIn("07_a.wav", names)
+        self.assertNotIn("08_b.wav", names)
+
+    def test_include_list_is_not_a_duplicate_and_the_hard_clip_is_kept(self):
+        import config
+        # every included clip must be a real clip of its set, not a typo that
+        # would silently build nothing
+        for name in sd.CLIP_INCLUDE["IgorCPLT2011-96kbps"]:
+            self.assertTrue(name.endswith(".flac"))
+            self.assertNotIn(f"IgorCPLT2011-96kbps/{name}", sd.load_duplicates())
+        self.assertIn("07_i_want_to_break_free.wav", config.MUSIC_KEEP)
+
     def test_rebuild_removes_superseded_clips_but_not_skipped_ones(self):
         import tempfile
         from unittest import mock
@@ -74,6 +96,13 @@ class DuplicateReferenceTest(unittest.TestCase):
         self.assertIsNone(earlier_replacement(found, "trumpet.wav"))
         self.assertIsNone(earlier_replacement(found, "other.wav"))
         self.assertIsNone(earlier_replacement({}, "cst.wav"))
+
+    def test_final_action_keeps_hand_edits_but_not_double_replacements(self):
+        self.assertEqual(final_action("replace", None, None), "replace")
+        self.assertEqual(final_action("replace", "skip", None), "skip")     # hand-set skip survives
+        self.assertEqual(final_action("skip", "replace", None), "replace")  # so does a hand-set replace
+        # but a stale or hand-set "replace" cannot override an earlier FLAC's claim
+        self.assertEqual(final_action("skip", "replace", "A/x.flac"), "skip")
 
     def test_peak_ncc_finds_excerpt_and_rejects_noise(self):
         rng = np.random.default_rng(0)

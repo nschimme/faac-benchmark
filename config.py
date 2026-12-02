@@ -32,8 +32,10 @@
 # family). "max_clips"/"strata" cap a corpus deterministically -- see
 # utils.select_corpus_clips.
 # Clips a capped music corpus always keeps: the 25 with at least three
-# scored onsets (the only ones the pre-echo metrics can measure) and six that
-# lose to both Apple and FDK at low rates. The cap fills the rest by stride.
+# scored onsets (the only ones the pre-echo metrics can measure), six that
+# lose to both Apple and FDK at low rates, and 07_i_want_to_break_free, the
+# IgorC 2011 clip the modern encoders disagree on most at 64 kbps. The cap
+# fills the rest by stride.
 MUSIC_KEEP = [
     "01 castanets.wav", "03 eig.wav", "04 Bachpsichord.wav", "06 trumpet.wav",
     "07 applaud.wav", "08 velvet.wav", "10 Angels_Fall_First_ringing.wav",
@@ -45,6 +47,7 @@ MUSIC_KEEP = [
     "Changes.16b48k.wav", "ExitMusic.16b48k.wav",
     "Last_Of_The_Mohicanz__Sample_.16b48k.wav", "Robots_old.16b48k.wav",
     "Shinsho_pool_3min45_4min4.16b48k.wav", "SinceAlways.16b48k.wav",
+    "07_i_want_to_break_free.wav",
     "clapton_44k.16b48k.wav", "girl.16b48k.wav", "glk.wav", "mof.wav",
     "take_your_finger_frin_my_head.16b48k.wav",
 ]

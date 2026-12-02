@@ -452,10 +452,10 @@ that one decoder is the ground truth.
 
 ## find_duplicate_clips.py
 
-Finds clips in the FLAC listening-test sets (IgorCPBLT2020, Kamedo2PLT2012)
-that are the same recording as a PMLT2014/SoundExpert clip, by content
+Finds clips in the FLAC listening-test sets (IgorCPBLT2020, Kamedo2PLT2012, IgorCPLT2011-96kbps)
+that are the same recording as a PMLT2014/SoundExpert clip or as an earlier FLAC set's clip, by content
 (8 kHz mono cross-correlation; true duplicates score 0.89-1.00, everything else
-< 0.25). It compares against the raw dataset sources and writes the committed
+< 0.4). It compares against the raw dataset sources and writes the committed
 `duplicate_clips.json`, which `setup_datasets.py` reads. Re-run it when bumping a
 dataset tag. A hand-edited `action` is preserved.
 

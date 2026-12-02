@@ -33,6 +33,7 @@ We are grateful to the following projects for providing high-quality research ma
 *   **SoundExpert**: [Sound Samples](https://soundexpert.org/sound-samples) — high-precision EBU SQAM CD excerpts for transparency testing.
 *   **IgorCPBLT2020**: [Personal Blind Test, multicodec ~192 kbps](https://hydrogenaudio.org/index.php/topic,120007.0.html) — Hydrogenaudio listening-test sources (reference FLACs only).
 *   **Kamedo2PLT2012**: [Personal Listening Test samples](https://hydrogenaudio.org/index.php/topic,98003.msg815018.html) — Hydrogenaudio listening-test sources.
+*   **IgorCPLT2011-96kbps**: [Public AAC Listening Test @ 96 kbps (July 2011)](https://listening-tests.hydrogenaudio.org/igorc/aac-96-a/results.html) — Hydrogenaudio listening-test sources (reference FLACs only; three clips used).
 
 ## License
 
