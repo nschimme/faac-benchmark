@@ -1927,6 +1927,84 @@ class GaplessLagTests(unittest.TestCase):
         self.assertTrue(all(abs(v) <= 2 for v in lags), lags)
 
 
+class GaplessProbeTests(unittest.TestCase):
+    """The delay is read from a synthetic probe, per channel, by magnitude, and reduced by median."""
+    RATE = 48000
+
+    def _probe(self):
+        from gapless import make_probe
+        return make_probe(self.RATE, 2, seconds=6).astype(np.float64)
+
+    @staticmethod
+    def _delay(x, n):
+        return np.concatenate([np.zeros((n, x.shape[1])), x])[:len(x)] if n >= 0 else x[-n:]
+
+    def test_a_silent_decode_is_a_failure_not_a_zero_lag(self):
+        from gapless import probe_lag
+        ref = self._probe()
+        with self.assertRaises(RuntimeError):
+            probe_lag(ref, np.zeros_like(ref), self.RATE)
+
+    def test_the_probe_is_seeded_and_differs_per_channel(self):
+        from gapless import make_probe
+        a, b = make_probe(self.RATE, 2, seconds=4), make_probe(self.RATE, 2, seconds=4)
+        self.assertTrue(np.array_equal(a, b))
+        self.assertFalse(np.array_equal(a[:, 0], a[:, 1]))
+        self.assertEqual(make_probe(16000, 1, seconds=2).shape, (32000, 1))
+
+    def test_reads_known_shifts_on_every_channel(self):
+        from gapless import probe_lag
+        ref = self._probe()
+        for shift in (0, 37, 1024, 1337, 4096, -700):
+            lags = [lag for lag, _ in probe_lag(ref[:len(ref) - 5000], self._delay(ref, shift)[:len(ref) - 5000], self.RATE)]
+            self.assertEqual(lags, [-shift, -shift], shift)
+
+    def test_an_inverted_channel_still_reads_its_delay_with_its_sign(self):
+        from gapless import probe_lag
+        ref = self._probe()
+        dec = self._delay(ref, 500)
+        dec[:, 1] *= -1
+        (l0, p0), (l1, p1) = probe_lag(ref, dec, self.RATE)
+        self.assertEqual((l0, l1, p0, p1), (-500, -500, 1, -1))
+
+    def test_one_odd_channel_does_not_move_the_configuration_delay(self):
+        from gapless import config_lag
+        self.assertEqual(config_lag([(0, 1), (0, 1), (0, 1), (621, 1), (0, 1), (0, 1)]), 0.0)    # a 5.1 LFE
+        self.assertEqual(config_lag([(-11, 1), (12, 1)]), 0.5)                                    # core phase error
+        self.assertEqual(config_lag([(-470, 1), (-470, 1)]), -470.0)                               # a real delay
+
+    def test_the_profile_kind_tells_he_v1_from_v2(self):
+        import gapless
+        from unittest import mock
+        for line, kind in (("  Profile:   AAC-LC", "LC"), ("  Profile:   HE-AAC v1 (AAC-LC + SBR)", "HE1"),
+                           ("  Profile:   HE-AAC v2 (AAC-LC + SBR + PS)", "HE2")):
+            with mock.patch.object(gapless.subprocess, "run", return_value=mock.Mock(stdout=line + "\n", stderr="")):
+                self.assertEqual(gapless.profile_kind("x.m4a", "faad"), kind)
+        for name, kind in (("Low Complexity", "LC"), ("HE-AAC v1", "HE1"), ("HE-AAC v2", "HE2"), (None, None), ("", None)):
+            self.assertEqual(gapless.object_kind(name), kind)
+
+    def test_the_probe_uses_the_given_encoder_not_the_stored_command(self):
+        import gapless
+        with self.assertRaisesRegex(RuntimeError, "encoder not found: /no/such/faac"):
+            gapless.measure_config(["faac", "-b", "64", "in.wav"], 48000, 2, "faad", "LC", "/no/such/faac")
+
+    def test_a_build_that_writes_no_tags_makes_no_claim_to_hold_it_to(self):
+        import gapless, stat, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            exe = os.path.join(td, "faac")
+            with open(exe, "w") as f:
+                f.write('#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\n: > "$2"\n')
+            os.chmod(exe, os.stat(exe).st_mode | stat.S_IEXEC)
+            res = gapless.measure_config(["faac", "-b", "64", "in.wav"], 16000, 1, "faad", None, exe)
+        self.assertEqual((res["lag"], res["elst"], res["itunsmpb"]), (None, False, False))
+
+    def test_a_decode_missing_the_probe_band_cannot_read_a_delay_by_accident(self):
+        from gapless import probe_lag
+        ref = self._probe()
+        quiet = np.random.default_rng(3).standard_normal(ref.shape) * 1e-3
+        self.assertNotEqual(sorted(l for l, _ in probe_lag(ref, quiet, self.RATE)), [0, 0])
+
+
 class GaplessGateTests(unittest.TestCase):
     """Tagged streams must be exact, lost tags fail, and untagged history is left alone."""
 
@@ -1951,6 +2029,32 @@ class GaplessGateTests(unittest.TestCase):
         status, detail = self._gate(self._block(a=dict(elst=True)), cand)
         self.assertEqual(status, "fail")
         self.assertIn("not sample-exact", detail)
+
+    def test_the_lag_is_the_configurations_not_the_music(self):
+        # The stream reads -470 on its own content, but its configuration's probe is aligned.
+        cand = self._block(a=dict(elst=True, lag=-470, config="c"))
+        cand["configs"] = {"c": {"lag": 0.5, "elst": True, "itunsmpb": True}}
+        self.assertEqual(self._gate(None, cand)[0], "pass")
+
+    def test_a_configuration_with_a_real_delay_fails_even_with_no_sampled_stream(self):
+        cand = self._block(a=dict(elst=True, config="c"))
+        cand["configs"] = {"c": {"lag": 0.0, "elst": True}, "unsampled": {"lag": 470.0, "elst": True, "itunsmpb": True}}
+        status, detail = self._gate(None, cand)
+        self.assertEqual(status, "fail")
+        self.assertIn("tagged configuration(s) not sample-exact: unsampled", detail)
+
+    def test_an_untagged_probe_is_not_judged_and_does_not_fail_the_run(self):
+        cand = self._block(a=dict(lag=2048, config="c"))
+        cand["configs"] = {"c": {"lag": None, "elst": False, "itunsmpb": False}}
+        self.assertEqual(self._gate(self._block(a=dict(lag=2048)), cand)[0], "skip")
+
+    def test_a_probe_that_could_not_be_measured_fails_instead_of_skipping(self):
+        cand = self._block(a=dict(elst=True, config="c"))
+        cand["configs"] = {}
+        cand["failed"] = [{"config": "c", "error": "self-test: a 1337-sample shift read as +0"}]
+        status, detail = self._gate(None, cand)
+        self.assertEqual(status, "fail")
+        self.assertIn("self-test", detail)
 
     def test_losing_the_baselines_tags_fails(self):
         status, detail = self._gate(self._block(a=dict(elst=True)), self._block(a=dict(lag=960)))

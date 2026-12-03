@@ -173,13 +173,28 @@ An MP4 records the encoder delay and padding in an edit list (`elst`) and an
 (`gapless.py`, run alongside Phase 2) reads, for up to 100 streams per run, whether either tag is
 present, then decodes the stream with the merged FAAD3 (which trims by them) and
 reports `frame_error` (decoded minus source frames, at the source rate) and `lag`
-(sample offset against the source, searched within the codec-delay window).
+(sample offset against the source, searched within the codec-delay window). The `lag` of a
+stream is report-only: at low rates the decode keeps only some partials and the music's own
+periodicity makes several lags look equally good, so it can read hundreds of samples off a
+stream that is aligned.
+
+The delay itself is measured on a synthetic probe, once for every distinct configuration (scenario
+and encoder flags) in the whole matrix, not only the sampled streams. The probe is 12 s of seeded
+log-sweep bursts, a different sequence per channel, encoded with the configuration's own flags,
+decoded with FAAD3 and compared per channel in the 300 Hz to 6 kHz band by correlation peak
+magnitude (polarity is kept). A configuration's delay is the median over its channels, since a
+delay moves every channel alike while the low-rate core's phase error does not (a 12 kbps stereo
+decode reads about -11 and +12). Each probe also carries a self-test: a 1337-sample shift injected
+into its decode must be read back within 8 samples, and the probe must be coded as the same
+object type (LC or HE) as the stream it stands for. A probe that fails either, or cannot be
+encoded, fails the gate; it is never skipped. Results written before the probe carry no
+`configs` and are judged on the stream's own lag as before.
 
 The `gapless` gate judges each stream by what it claims, so builds that predate
 the tags are not failed for lacking them:
 
-- a candidate stream **with** tags must be sample-exact: |`frame_error`| <= 4 and
-  |`lag`| <= 8 samples, otherwise it fails;
+- a candidate stream **with** tags must be sample-exact: |`frame_error`| <= 4 and its
+  configuration's probe delay |`lag`| <= 8 samples, otherwise it fails;
 - a stream that **had** tags in the baseline and has none in the candidate fails;
 - a stream untagged on both sides is not judged, and a run with no tagged stream
   on either side is reported as a skip, never a pass.
