@@ -34,6 +34,16 @@ class FaadBinArgsTest(unittest.TestCase):
             # (and fail on) the sibling build.
             self.assertNotIn("FAAD3 is unavailable", proc.stderr)
 
+    def test_the_encoder_flag_is_accepted(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = os.path.join(td, "res.json")
+            with open(results, "w") as f:
+                f.write('{"matrix": {}}')
+            proc = subprocess.run([sys.executable, os.path.join(REPO, "gapless.py"), results, td, td,
+                                   "--faad-bin", os.path.join(td, "faad"), "--encoder-bin", os.path.join(td, "faac")],
+                                  capture_output=True, text=True)
+            self.assertNotIn("unrecognized arguments", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

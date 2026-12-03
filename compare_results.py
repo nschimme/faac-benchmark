@@ -602,16 +602,31 @@ def check_gapless(suite_results, base, cand):
                  (block or {}).get("skipped", "no gapless block in the candidate (check not run)"))
         return
     base_cases = (base.get("gapless") or {}).get("cases") or {}
+    configs = block.get("configs") or {}
+    probe_failed = [f for f in block.get("failed", []) if "config" in f]
+    if probe_failed:
+        # Only a probe that encoded with tags, or could not be encoded at all, lands here;
+        # a build that writes no tags makes no claim and is never failed for lacking them.
+        add_gate(suite_results, "gapless", "fail", "delay probe failed for " + "; ".join(
+            f"{f['config']}: {f['error']}" for f in probe_failed[:3]))
+        return
     inexact, lost, tagged = [], [], 0
     for key, case in sorted(block["cases"].items()):
         if _gapless_tagged(case):
             tagged += 1
-            if abs(case["frame_error"]) > GAPLESS_FRAME_TOL or abs(case["lag"]) > GAPLESS_LAG_TOL:
-                inexact.append(f"{key} ({case['frame_error']:+d} frames, lag {case['lag']:+d})")
+            # A stream's own lag is report-only (music does not carry it reliably at low
+            # rates); the delay is its configuration's, judged below. Results written
+            # before the probe have no configs and are judged on the stream's lag as before.
+            lag_off = not configs and abs(case["lag"]) > GAPLESS_LAG_TOL
+            if abs(case["frame_error"]) > GAPLESS_FRAME_TOL or lag_off:
+                inexact.append(f"{key} ({case['frame_error']:+d} frames" + ("" if configs else f", lag {case['lag']:+d}") + ")")
         elif _gapless_tagged(base_cases.get(key)):
             lost.append(key)
+    # Every configuration in the matrix is judged, sampled streams or not.
+    tagged_configs = {c: v for c, v in configs.items() if _gapless_tagged(v)}
+    off = [f"{c} (lag {v['lag']:+.0f})" for c, v in sorted(tagged_configs.items()) if abs(v["lag"]) > GAPLESS_LAG_TOL]
     total = len(block["cases"])
-    if not tagged and not lost:
+    if not tagged and not lost and not tagged_configs:
         add_gate(suite_results, "gapless", "skip",
                  f"no gapless metadata in the candidate's {total} streams, and none to lose")
         return
@@ -620,6 +635,8 @@ def check_gapless(suite_results, base, cand):
     problems = []
     if inexact:
         problems.append(f"{len(inexact)} tagged stream(s) not sample-exact: " + ", ".join(inexact[:5]))
+    if off:
+        problems.append(f"{len(off)} tagged configuration(s) not sample-exact: " + ", ".join(off[:5]))
     if lost:
         problems.append(f"{len(lost)} stream(s) lost the baseline's gapless tags: " + ", ".join(lost[:5]))
     add_gate(suite_results, "gapless", "fail" if problems else "pass",

@@ -188,7 +188,8 @@ def main():
             gapless_job = (subprocess.Popen(
                 [sys.executable, os.path.join(script_dir, "gapless.py"), run["output"],
                  os.path.join(script_dir, "output"), external_data_dir, "--snapshot", snapshot, "--out", side,
-                 *faad_bin_args(scoring_decoder, scoring_decoder_bin)],
+                 *faad_bin_args(scoring_decoder, scoring_decoder_bin),
+                 *(["--encoder-bin", args.encoder_bin] if args.encoder_bin else [])],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True), snapshot, side)
 
         # Phase 2: MOS
