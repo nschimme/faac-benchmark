@@ -22,7 +22,7 @@ from utils import (ffmpeg_aac_footprint, get_binary_size, get_elf_section_sizes,
                    guess_lib_version_from_path, is_system_library, flatten_arg_list,
                    probe_version, make_unique_name_and_id, hosted_codec_ver)
 
-PROFILE_LABELS = {"lc": "LC", "he": "HE-v1", "hev2": "HE-v2", "standard": "Standard", "xhe": "xHE-AAC", "usac": "xHE-AAC"}
+PROFILE_LABELS = {"lc": "LC", "he": "HE-v1", "hev2": "HE-v2", "eld": "ELD", "standard": "Standard", "xhe": "xHE-AAC", "usac": "xHE-AAC"}
 
 def profile_label(profile):
     return PROFILE_LABELS.get(profile, profile.upper())
@@ -157,6 +157,17 @@ class FAACEncoder(Encoder):
         if adts:
             self.file_ext = ".aac"
 
+    def supports_scenario(self, bitrate_kbps, channels, sample_rate):
+        # faac's ER AAC ELD encoder is mono-only and rejects sample rates below
+        # 24 kHz, so it is only eligible for the mono, >=24 kHz scenarios. The
+        # capability probe in detect_encoders must therefore run it as mono.
+        if self.profile == "eld":
+            if channels != 1:
+                return False, f"ER AAC ELD encodes mono only (got {channels} channels)"
+            if sample_rate < 24000:
+                return False, f"ER AAC ELD requires a sample rate >= 24 kHz (got {sample_rate} Hz)"
+        return super().supports_scenario(bitrate_kbps, channels, sample_rate)
+
     def get_encode_cmd(self, input_path, output_path, bitrate_kbps, channels, sample_rate,
                        rate_control=None, vbr_q=None):
         rate_control = rate_control or self.default_rate_control
@@ -179,6 +190,8 @@ class FAACEncoder(Encoder):
                 cmd.extend(["--object-type", "he-aac-v2"])
             elif self.profile == "lc":
                 cmd.extend(["--object-type", "lc"])
+            elif self.profile == "eld":
+                cmd.extend(["--object-type", "eld"])
             if not self.pns:
                 cmd.extend(["--pns", "0"])
         cmd.append(input_path)
@@ -644,6 +657,14 @@ def detect_encoders(args):
                 enc_p = FAACEncoder(name, f_bin, tool_id, p, lib_override=f_lib)
                 if probe_encoder_capability(enc_p):
                     encoders.append(enc_p)
+
+            # ELD is probed as mono: faac's ELD encoder rejects more than one
+            # channel, so the default stereo probe would drop every build that
+            # does support it. A build without encoder-eld rejects --object-type
+            # eld and drops out here the same way.
+            enc_eld = FAACEncoder(name, f_bin, tool_id, "eld", lib_override=f_lib)
+            if probe_encoder_capability(enc_eld, channels=1):
+                encoders.append(enc_eld)
 
         if include_pns_off:
             for p in (("lc", "he", "hev2") if not legacy else ("lc",)):
