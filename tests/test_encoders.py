@@ -24,6 +24,7 @@ class TestEncoders(unittest.TestCase):
         self.assertEqual(enc.profile_label("he"), "HE-v1")
         self.assertEqual(enc.profile_label("hev2"), "HE-v2")
         self.assertEqual(enc.profile_label("eld"), "ELD")
+        self.assertEqual(enc.profile_label("eldv2"), "ELD v2")
         self.assertEqual(enc.profile_label("standard"), "Standard")
 
     def test_heuristics(self):
@@ -92,6 +93,49 @@ class TestEncoders(unittest.TestCase):
 
         self.assertIn("eld", [e.profile for e in encs])
         self.assertIn(("eld", 1), probed)
+
+    def test_eldv2_profile_command_and_support(self):
+        faac_enc = enc.FAACEncoder("FAAC 3.0", "/usr/bin/faac", tool_id="faac", profile="eldv2")
+        faac_enc.legacy = False
+        cmd = faac_enc.get_encode_cmd("in.wav", "out.m4a", 32, 2, 24000)
+        self.assertIn("--object-type", cmd)
+        self.assertEqual(cmd[cmd.index("--object-type") + 1], "eld")
+        self.assertIn("--mps", cmd)
+
+        # Stereo 2.0 at 24-48 kHz is eligible; anything else is not.
+        self.assertTrue(faac_enc.supports_scenario(32, 2, 24000)[0])
+        self.assertTrue(faac_enc.supports_scenario(32, 2, 48000)[0])
+        ok_ch, reason_ch = faac_enc.supports_scenario(32, 1, 48000)
+        self.assertFalse(ok_ch)
+        self.assertIn("stereo", reason_ch)
+        ok_sr, reason_sr = faac_enc.supports_scenario(32, 2, 16000)
+        self.assertFalse(ok_sr)
+        self.assertIn("24 kHz", reason_sr)
+        ok_sr, reason_sr = faac_enc.supports_scenario(32, 2, 96000)
+        self.assertFalse(ok_sr)
+        self.assertIn("48 kHz", reason_sr)
+
+    def test_detect_encoders_probes_eldv2_as_stereo(self):
+        # faac's ELD v2 encoder requires stereo 2.0 input, so detect_encoders
+        # must probe the ELD v2 variant as stereo or every capable build would
+        # be dropped.
+        import argparse
+        args = argparse.Namespace(mode="both", faac_bin=["/usr/bin/true"], faac_lib=None,
+                                  faac_bin_version="3.0.1", fdkaac_bin=None, aac_enc_bin=None,
+                                  falabaac_bin=None, ffmpeg_bin=None, afconvert_bin=None)
+        probed = []
+
+        def fake_probe(encoder, bitrate_kbps=None, channels=2, sample_rate=44100):
+            probed.append((encoder.profile, channels))
+            return True
+
+        with patch.object(enc, "probe_encoder_capability", side_effect=fake_probe), \
+             patch.object(enc, "is_faac_legacy", return_value=False), \
+             patch.object(enc, "faac_has_cbr", return_value=False):
+            encs = enc.detect_encoders(args)
+
+        self.assertIn("eldv2", [e.profile for e in encs])
+        self.assertIn(("eldv2", 2), probed)
 
     def test_faac_default_rate_control_follows_cbr_support(self):
         e = enc.FAACEncoder("FAAC", "/nonexistent/faac")
