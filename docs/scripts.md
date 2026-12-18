@@ -159,6 +159,27 @@ the WAV-writing full-CLI timing.
 The argument, timer, copy, PCM-mismatch, failure-report and cleanup checks run
 with `python3 -m unittest discover -s tests -p test_storage_ab.py`.
 
+## Decoder tooling: appledec
+
+### `scripts/appledec/`
+
+macOS-only ad-hoc decoder for ELD-AAC m4a streams via the Apple AudioToolbox.
+It parses the mp4a/esds layout itself (no FAAM), passes the full esds box as
+the magic cookie to `AudioCodecInitialize`, and writes a raw untrimmed float32
+WAV — the equivalent of fdkdec's `--raw` output. It prints the subtype, rate,
+channels, frames and raw-frame stats (RMS/min/max), matching fdkdec's line.
+Only ELD v1 mono streams are tested (the ELD v1 mono downmix SCE); ELD v2
+LD-MPS (stereo parametric stereo) is rejected by Apple with
+`kAudioCodecUnsupportedFormatError`. LC/plain AAC is untested.
+
+```bash
+bash scripts/build_appledec.sh
+./bin/appledec input.m4a output.wav
+```
+
+`-v` / `--version` prints `appledec (Apple AudioToolbox)`. The build requires
+macOS with the AudioToolbox/CoreAudio frameworks and no FAAC checkout.
+
 ## Transient fidelity / TNS tooling
 
 The benchmark's attack-centroid and reference-locked pre-echo definitions,
