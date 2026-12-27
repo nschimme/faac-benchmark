@@ -156,6 +156,25 @@ class TestEncodeCommandSanity(unittest.TestCase):
                               "abr", "_he")
 
 
+class TestSpeechBatchDecoder(unittest.TestCase):
+    def test_the_batch_decodes_with_the_scoring_decoder(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import phase2_mos
+        api = SimpleNamespace(measure_batch=lambda pairs, parallel: [SimpleNamespace(moslqo=4.0) for _ in pairs])
+        info = {"cfg": {"mode": "speech"}, "ref_input_path": __file__, "aac_path": "a.m4a"}
+        decoder = SimpleNamespace(tool_id="faad3")
+        with patch.object(phase2_mos, "get_process_visqol_python", return_value=api), \
+             patch.object(phase2_mos, "get_sample_info", return_value=info), \
+             patch.object(phase2_mos, "wav_conv", return_value=True) as ffmpeg, \
+             patch.object(phase2_mos, "durations_match", return_value=True), \
+             patch.object(phase2_mos, "decode_bitstream", return_value=True) as decode:
+            res = phase2_mos.run_visqol_python_batch({"k": {}}, "", "", "", decoder=decoder)
+        self.assertEqual(res, {"k": (4.0, "visqol-python")})
+        self.assertEqual(ffmpeg.call_count, 1)  # the reference only
+        self.assertEqual(decode.call_args.args[:2], (decoder, "a.m4a"))
+
+
 class TestHarnessSanity(unittest.TestCase):
     def _result(self, rate, scenario="48k_stereo_32k", md5="a", object_type="HE-AAC"):
         cmd = ["faac", "-q", "50"] if rate == "vbr" else ["faac", "-b", "32"]
