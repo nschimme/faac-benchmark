@@ -93,7 +93,7 @@ def get_process_visqol_python(mode_str="speech"):
             _process_visqol_api_instances[mode_str] = None
     return _process_visqol_api_instances[mode_str]
 
-def run_visqol_python_batch(pending, aac_dir, external_data_dir, results_path, aac_files=None):
+def run_visqol_python_batch(pending, aac_dir, external_data_dir, results_path, aac_files=None, decoder=None):
     """
     Attempts to process a batch of speech/16kHz samples using visqol-python's internal parallelization.
     """
@@ -125,7 +125,7 @@ def run_visqol_python_batch(pending, aac_dir, external_data_dir, results_path, a
                 v_deg = os.path.join(batch_tmpdir, f"{key}_deg.wav")
 
                 if wav_conv(ref_input_path, v_ref, 16000, 1) and \
-                   wav_conv(aac_path, v_deg, 16000, 1):
+                   decode_bitstream(decoder, aac_path, v_deg, 16000, 1):
                     if not durations_match(v_ref, v_deg):
                         print(f"    Duration mismatch for {key}: decoded length differs from reference")
                         results[key] = (1.0, "duration_mismatch")
@@ -471,7 +471,7 @@ def main():
     per_channel_results = {}
 
     if HAS_VISQOL_PYTHON:
-        batch_results = run_visqol_python_batch(pending, aac_dir, external_data_dir, results_path, aac_files)
+        batch_results = run_visqol_python_batch(pending, aac_dir, external_data_dir, results_path, aac_files, decoder_inst)
         mos_results.update(batch_results)
         pending = {k: v for k, v in pending.items() if k not in mos_results}
 
