@@ -43,6 +43,9 @@ def evaluate_gate(decoder_results, decoder_robustness_results):
         for r in intact_fail[:15]:
             reason = "timeout" if r.get("timeout") else (r.get("decode_error") or "decode failed")
             lines.append(f"FAIL decode: {r['tool']} {r['scenario']}/{r['filename']} ({r.get('profile', 'lc')}): {reason}")
+    elif not faad3_all:
+        ok = False
+        lines.append("FAIL decode: no FAAD3 decode was measured")
     else:
         lines.append(f"PASS: all {len(faad3_all)} FAAD3 intact-stream decodes OK")
     other_fail = [r for r in decoder_results if not _is_faad3(r) and not r.get("decode_valid")]
