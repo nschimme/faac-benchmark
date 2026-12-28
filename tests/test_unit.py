@@ -491,6 +491,20 @@ class TestIsFaacLegacy(unittest.TestCase):
         mock_safe_run.side_effect = side_effect
         self.assertFalse(is_faac_legacy("/usr/bin/faac"))
 
+    @patch("utils.os.path.exists", side_effect=lambda p: p == "/b/libfaac/libfaac.3.dylib")
+    @patch("utils.subprocess.run")
+    @patch("utils.sys.platform", "darwin")
+    def test_find_linked_lib_follows_rpath(self, mock_run, _exists):
+        from utils import find_linked_lib
+        # An uninstalled Meson build links its library this way.
+        listing = {
+            "-L": "/b/frontend/faac:\n\t@rpath/libfaac.3.dylib (compatibility version 3.0.0)\n",
+            "-l": "      cmd LC_RPATH\n  cmdsize 40\n     path @loader_path/../libfaam (offset 12)\n"
+                  "      cmd LC_RPATH\n  cmdsize 40\n     path @loader_path/../libfaac (offset 12)\n",
+        }
+        mock_run.side_effect = lambda cmd, **kw: MagicMock(stdout=listing[cmd[1]], returncode=0)
+        self.assertEqual(find_linked_lib("/b/frontend/faac", "libfaac"), "/b/libfaac/libfaac.3.dylib")
+
     @patch("utils.find_linked_lib", return_value=None)
     @patch("utils.safe_run")
     def test_legacy_faac_returns_true(self, mock_safe_run, mock_find_lib):

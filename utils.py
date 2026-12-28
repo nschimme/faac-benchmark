@@ -544,6 +544,24 @@ def _otool_deps(path):
     return [l.strip().split(" ")[0] for l in r.stdout.splitlines()[1:]] if r.returncode == 0 else []
 
 
+def _resolve_rpath(dep, binary_path):
+    """Paths a macOS dependency may name, "@rpath" and "@loader_path" expanded.
+
+    An uninstalled build links its own library this way.
+    """
+    def expand(path):
+        here = os.path.dirname(os.path.realpath(binary_path))
+        for token in ("@loader_path", "@executable_path"):
+            path = path.replace(token, here)
+        return path
+
+    if not dep.startswith("@rpath/"):
+        return [expand(dep)]
+    res = subprocess.run(["otool", "-l", binary_path], capture_output=True, text=True, check=True)
+    rpaths = re.findall(r"cmd LC_RPATH\n\s*cmdsize \d+\n\s*path (.+) \(offset \d+\)", res.stdout)
+    return [os.path.normpath(expand(r) + dep[len("@rpath"):]) for r in rpaths]
+
+
 def find_linked_lib(binary_path, name_substr):
     """Resolve the on-disk path of a shared library linked into binary_path."""
     try:
@@ -554,8 +572,11 @@ def find_linked_lib(binary_path, name_substr):
             # through libavcodec, so look one level down as well.
             for dep in deps + [d for dep in deps if "libavcodec" in dep
                                for d in _otool_deps(dep)]:
-                if name_substr in dep and os.path.exists(dep):
-                    return dep
+                if name_substr not in dep:
+                    continue
+                for path in _resolve_rpath(dep, binary_path):
+                    if os.path.exists(path):
+                        return path
         else:
             res = subprocess.run(["ldd", binary_path], capture_output=True, text=True, check=True)
             for line in res.stdout.splitlines():
