@@ -116,7 +116,7 @@ Runs the encoding benchmark and MOS computation for a single configuration. Each
 | `faac-bin` | Path to the `faac` binary. | Yes | |
 | `libfaac-so` | Path to the `libfaac.so` library. | Yes | |
 | `run-name` | Identifier for this run (e.g. `amd64_abr_base`). | Yes | |
-| `rate-control` | Rate control mode: `abr`, `vbr` (`-q` from each scenario's `vbr_q`) or `cbr` (`-b` plus `--cbr`). Scenarios pass no `--object-type`, so libfaac AUTO picks LC or HE per rung; the recorded `object_type` says which. | No | `abr` |
+| `rate-control` | Rate control mode: `abr`, `vbr` (`-q` from each scenario's `vbr_q`) or `cbr` (`-b` plus `--cbr`). Scenarios pass no `--object-type` (except the [xHE-AAC ones](benchmarking.md#xhe-aac-scenarios)), so libfaac AUTO picks LC or HE per rung; the recorded `object_type` says which. | No | `abr` |
 | `output-json` | Path where the result JSON should be saved. | Yes | |
 | `coverage` | Percentage of dataset to cover (1-100). | No | `100` |
 | `skip-mos` | Skip perceptual quality (MOS) computation. | No | `false` |

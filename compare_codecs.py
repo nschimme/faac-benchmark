@@ -16,16 +16,18 @@ import json
 import time
 import argparse
 import atexit
+import fnmatch
 import subprocess
 import shutil
 import tempfile
 import wave
 import concurrent.futures
 from collections import defaultdict
-from utils import (default_worker_count, get_scenario_sort_key, safe_run, corpus_dir,
+from utils import (default_worker_count, get_scenario_sort_key, names_xhe, safe_run, corpus_dir,
                    select_corpus_clips, scenario_channels, scenario_rate,
                    get_audio_es_bytes, measure_peak_ram, wav_conv,
-                   decode_validate, ffmpeg_probe, expand_scenario_list,
+                   decode_validate_for, wav_conv_for, scoring_decoder, get_fdkdec_path,
+                   ffmpeg_probe, expand_scenario_list,
                    get_cached_ref_wav, input_signature, WorkerPool,
                    start_orphan_watchdog)
 import os
@@ -83,7 +85,7 @@ from codec_bench import (
     detect_encoders, Decoder, FAADDecoder, FFmpegDecoder, AFConvertDecoder,
     detect_decoders, process_decoder_task, time_decoder_serial, process_decoder_robustness_task,
     CLIP_PEER_BUG_GAP, cell_peer_gap, generate_leaderboard, generate_decoder_leaderboard,
-    generate_decoder_report, get_conformance_ref_wav, CONFORMANCE_SNR_FLOOR_DB
+    generate_decoder_report, get_conformance_ref_wav, SCORING_DECODER_IDS, SCORING_DECODER_NAMES, CONFORMANCE_SNR_FLOOR_DB
 )
 from codec_bench.decoders import decoder_timing_protocol, SPEED_TARGET_SEC
 from muxer_bench import run_muxer_bench
@@ -96,6 +98,22 @@ if SCRIPT_DIR not in sys.path:
 scripts_dir = os.path.join(SCRIPT_DIR, "scripts")
 if scripts_dir not in sys.path:
     sys.path.insert(0, scripts_dir)
+
+
+def filter_encoders(encoders, patterns_arg):
+    """Filter detected encoders by comma-separated fnmatch globs on tool_id:profile or row_key."""
+    if not patterns_arg:
+        return encoders
+    patterns = [p.strip() for p in patterns_arg.split(",") if p.strip()]
+    if not patterns:
+        return encoders
+    kept = []
+    for enc in encoders:
+        tp = f"{enc.tool_id}:{enc.profile}"
+        rk = encoder_row_key(enc)
+        if any(fnmatch.fnmatch(tp, pat) or fnmatch.fnmatch(rk, pat) for pat in patterns):
+            kept.append(enc)
+    return kept
 
 
 def gate_filter(name, filtered_samples):
@@ -269,7 +287,7 @@ def refresh_pre_echo_results(rows, external_data_dir, saved_jsons=(), output_dir
                 dec_wav = os.path.join(td, "decoded.wav")
                 if not wav_conv(ref_path, ref_wav, rate=sample_rate, channels=channels):
                     raise RuntimeError("reference WAV conversion failed")
-                if not wav_conv(aac_path, dec_wav, rate=sample_rate, channels=channels):
+                if not wav_conv_for(row.get("profile"), aac_path, dec_wav, rate=sample_rate, channels=channels):
                     raise RuntimeError("AAC decode/conversion failed")
                 r_data, r_sr = sf.read(ref_wav, dtype="float32", always_2d=True)
                 d_data, d_sr = sf.read(dec_wav, dtype="float32", always_2d=True)
@@ -301,7 +319,8 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
     cmd = encoder.get_encode_cmd(input_path, output_path, bitrate_kbps, channels, sample_rate)
 
     try:
-        # A leftover file could be scored in place of a failed encode.
+        # exhale refuses to overwrite, and a leftover file could be scored
+        # in place of a failed encode.
         if os.path.exists(output_path):
             os.remove(output_path)
         res, duration, peak_ram_kb = measure_peak_ram(cmd, env=encoder.get_run_env() or None)
@@ -372,13 +391,14 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
             # scenario-rate copy used for MOS/stereo/transient below is a cheap
             # WAV->WAV resample of it. Not kept for the decoder phase, as the
             # decodes of a full run take more than 100 GB.
-            native_ref_wav = get_conformance_ref_wav(output_path, td) if ref_cache_dir else None
+            native_ref_wav = (get_conformance_ref_wav(output_path, td, encoder.profile)
+                              if ref_cache_dir else None)
             if native_ref_wav:
                 decode_ok = wav_conv(native_ref_wav, decoded_wav, rate=sample_rate, channels=channels)
             else:
-                decode_ok = wav_conv(output_path, decoded_wav, rate=sample_rate, channels=channels)
+                decode_ok = wav_conv_for(encoder.profile, output_path, decoded_wav, rate=sample_rate, channels=channels)
             if decode_ok:
-                valid, decode_err = decode_validate(output_path)
+                valid, decode_err = decode_validate_for(encoder.profile, output_path)
 
                 score_key = None
                 if valid and score_cache and native_ref_wav:
@@ -459,8 +479,9 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
             "aac_path": output_path if valid else None,
             "ref_path": input_path,
             "input_sig": input_signature(input_path),
-            "decoder_name": "FFmpeg AAC",
-            "decoder_id": "ffmpeg_aac"
+            "decoder_name": SCORING_DECODER_NAMES[scoring_decoder(encoder.profile)],
+            "decoder_id": SCORING_DECODER_IDS[scoring_decoder(encoder.profile)],
+            "scoring_decoder": scoring_decoder(encoder.profile),
         }
 
     except BaseException as e:
@@ -517,6 +538,13 @@ def decoder_batches(bitstreams, decoders, conformance_dir, size=DECODER_BATCH):
             # Not "._x.wav", which macOS keeps on exFAT and removes with x.wav.
             if name.endswith(".wav") and not name.startswith("."):
                 os.remove(os.path.join(conformance_dir, name))
+
+
+def supported_decoder_rows(rows, decoders):
+    """Saved rows without the profiles their decoder does not support."""
+    by_name = {d.name: d for d in decoders}
+    return [r for r in rows if r.get("tool") not in by_name
+            or by_name[r["tool"]].supports_profile(r.get("profile", "lc"))]
 
 
 def print_reuse(kind, rows):
@@ -588,7 +616,8 @@ def supported_encoder_scenarios(encoders, scenario_list):
 
 
 def reusable_encoder_results(results, encoders, scenario_list, eligible, require_mos=False):
-    """Old failures must be retried, and unsupported combinations must not reappear."""
+    """Old failures must be retried, unsupported combinations must not reappear, and
+    xHE-AAC scores of different decoders must not mix."""
     active_keys = {encoder_row_key(e) for e in encoders}
     legacy_keys = defaultdict(list)
     for encoder in encoders:
@@ -597,6 +626,8 @@ def reusable_encoder_results(results, encoders, scenario_list, eligible, require
     reusable = []
     for row in results:
         if row.get("scenario") not in scenario_list or row.get("decode_valid") is not True:
+            continue
+        if row.get("profile") == "usac" and row.get("scoring_decoder") != scoring_decoder("usac"):
             continue
         if require_mos and row.get("mos") is None:
             continue
@@ -703,6 +734,23 @@ def save_decoder_results(results_json, decoder_results, robustness_results):
     return path
 
 
+def migrate_row(row):
+    """Older results filed an exhale found on PATH under "standard", with Opus and MP3,
+    and named FFmpeg as the decoder of xHE-AAC rows that another one had scored."""
+    row = dict(row)
+    if row.get("profile") == "standard" and "exhale" in f"{row.get('tool')} {row.get('row_key')}".lower():
+        row["profile"] = "usac"
+        if row.get("row_key"):
+            row["row_key"] = row["row_key"].removesuffix("_standard") + "_usac"
+    if not row.get("profile") and names_xhe(row.get("object_type")):
+        row["profile"] = "usac"
+    scored_by = row.get("scoring_decoder")
+    if row.get("profile") == "usac" and scored_by:
+        row["decoder_id"] = SCORING_DECODER_IDS.get(scored_by, scored_by)
+        row["decoder_name"] = SCORING_DECODER_NAMES.get(scored_by, scored_by)
+    return row
+
+
 def load_all_saved_results(json_paths):
     """Loads and aggregates encoder, decoder, and robustness results from JSON files."""
     loaded_encoders = []
@@ -753,7 +801,7 @@ def load_all_saved_results(json_paths):
         except Exception:
             pass
 
-    return loaded_encoders, loaded_decoders, loaded_robustness
+    return [migrate_row(r) for r in loaded_encoders], loaded_decoders, loaded_robustness
 
 
 def main():
@@ -777,8 +825,10 @@ def main():
     parser.add_argument("--afconvert-bin", help="Path to afconvert binary (macOS)")
     parser.add_argument("--opusenc-bin", help="Path to opusenc binary")
     parser.add_argument("--lame-bin", help="Path to lame binary")
-    parser.add_argument("--exhale-bin", "--xhe-bin", help="Path to exhale (xHE-AAC) binary")
-    parser.add_argument("--include-other-codecs", action="store_true", help="Include non-AAC encoders (Opus, LAME MP3, xHE-AAC)")
+    parser.add_argument("--exhale-bin", "--xhe-bin", help="Path to exhale (xHE-AAC) binary (default: the one on PATH)")
+    parser.add_argument("--fdkenc-bin", help="Path to fdkenc (Fraunhofer FDK) encoder binary (default: bin/fdkenc, used instead of fdkaac)")
+    parser.add_argument("--include-other-codecs", action="store_true", help="Include non-AAC encoders (Opus, LAME MP3)")
+    parser.add_argument("--encoders", help="Comma-separated fnmatch globs matched against tool_id:profile or row_key")
     parser.add_argument("--include-pns-off", "--pns-off", action="store_true", help="Include PNS-off encoder variations")
     parser.add_argument("--include-adts", "--adts-variations", action="store_true", help="Include ADTS container encoder variations")
     parser.add_argument("--include-faam-variations", action="store_true", help="Include faam SBR/PS signaling encoder variations")
@@ -836,7 +886,7 @@ def main():
     if args.scenarios:
         scenario_list = expand_scenario_list(args.scenarios)
     else:
-        scenario_list = sorted(SCENARIOS.keys(), key=get_scenario_sort_key)
+        scenario_list = sorted((n for n, cfg in SCENARIOS.items() if not cfg.get("object_type")), key=get_scenario_sort_key)
 
     num_cpus = default_worker_count()
     encoder_results = []
@@ -846,8 +896,19 @@ def main():
     if run_encoders and not args.skip_mos:
         check_speech_metric(scenario_list, external_data_dir)
 
+    # Workers score xHE-AAC rows with it; resolved once, as it may have to be built.
+    fdkdec = args.fdkdec_bin[0] if args.fdkdec_bin else get_fdkdec_path()
+    if fdkdec:
+        os.environ["FDKDEC_BIN"] = os.path.abspath(fdkdec)
+
     if run_encoders:
         encoders = detect_encoders(args)
+        if getattr(args, "encoders", None):
+            encoders = filter_encoders(encoders, args.encoders)
+            print(f"Filtered encoders (--encoders {args.encoders}): {', '.join(f'{e.tool_id}:{e.profile}' for e in encoders) or '(none)'}")
+        if not fdkdec and any(e.profile == "usac" for e in encoders):
+            print("Skipping the xHE-AAC encoders: scoring them needs fdkdec (scripts/build_fdkdec.sh)")
+            encoders = [e for e in encoders if e.profile != "usac"]
         # CBR wherever the encoder offers it, so "bitrate" means the same thing
         # across the field; set here so the capability probe and the real
         # encode build the same command. faac defaults to ABR and older builds
@@ -1039,9 +1100,9 @@ def main():
         # Load any existing decoder results
         _enc_res, loaded_dec, loaded_rob = load_all_saved_results(candidate_jsons)
         if loaded_dec:
-            decoder_results.extend(drop_stale_clip_rows(loaded_dec, stale_clips))
+            decoder_results.extend(supported_decoder_rows(drop_stale_clip_rows(loaded_dec, stale_clips), decoders))
         if loaded_rob:
-            decoder_robustness_results.extend(drop_stale_clip_rows(loaded_rob, stale_clips))
+            decoder_robustness_results.extend(supported_decoder_rows(drop_stale_clip_rows(loaded_rob, stale_clips), decoders))
 
         n_loaded = len(decoder_results)
         existing_dec_keys = {(r.get("tool"), r.get("encoder_row_key"), r.get("scenario"), r.get("filename")) for r in decoder_results if r.get("decode_valid") is not None}
@@ -1055,6 +1116,8 @@ def main():
                 for batch, decoder in decoder_batches(valid_encoder_bitstreams, decoders, conformance_dir):
                     dec_tasks = []
                     for item in batch:
+                        if not decoder.supports_profile(item.get("profile", "lc")):
+                            continue
                         dec_key = (decoder.name, item.get("row_key"), item.get("scenario"), item.get("filename"))
                         if dec_key in existing_dec_keys:
                             continue
@@ -1222,7 +1285,7 @@ def main():
                 robustness_bitstreams = [r for r in valid_encoder_bitstreams if id(r) in sampled_ids]
 
             for decoder in decoders:
-                rob_tasks = [item for item in robustness_bitstreams if (decoder.name, item.get("row_key"), item.get("scenario"), item.get("filename")) not in existing_rob_keys]
+                rob_tasks = [item for item in robustness_bitstreams if decoder.supports_profile(item.get("profile", "lc")) and (decoder.name, item.get("row_key"), item.get("scenario"), item.get("filename")) not in existing_rob_keys]
                 if rob_tasks:
                     print(f"  Testing robustness for {decoder.name} ({len(rob_tasks)} pending bitstreams)...")
                     completed_rob = 0

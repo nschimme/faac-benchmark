@@ -26,6 +26,19 @@ class GateCheckTest(unittest.TestCase):
         for key, profile in (("faac_x_nopns_he", "he"), ("fdkaac_x_hev2", "hev2")):
             self.assertFalse(evaluate_gate([dict(row, encoder_row_key=key, profile=profile)], [])[0])
 
+    def test_a_faad3_without_xhe_aac_is_not_held_to_it(self):
+        def row(name, profile, error=None):
+            return {"row_key": "faad3_x", "tool": "FAAD3 x", "scenario": "s", "filename": name,
+                    "profile": profile, "decode_valid": error is None, "decode_error": error}
+        refused = "Decode failed: Failed to open FAAD decoder: Unsupported configuration"
+        lc = row("a", "lc")
+        ok, lines = evaluate_gate([lc, row("a", "usac", refused), row("b", "usac", refused)], [])
+        self.assertTrue(ok)
+        self.assertTrue(any("no xHE-AAC support, 2 streams" in line for line in lines))
+        self.assertFalse(evaluate_gate([lc, row("a", "usac"), row("b", "usac", refused)], [])[0])
+        self.assertFalse(evaluate_gate([lc, row("a", "usac", "Decode failed: crashed")], [])[0])
+        self.assertFalse(evaluate_gate([row("a", "usac", refused)], [])[0])
+
 
 if __name__ == "__main__":
     unittest.main()

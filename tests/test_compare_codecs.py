@@ -39,6 +39,92 @@ class TestCompareDecoders(unittest.TestCase):
         self.assertEqual(cd.gate_filter(speech, clips), clips[:2])
         self.assertEqual(cd.gate_filter(speech, ["other.wav"]), ["other.wav"])
 
+    def test_filter_encoders_matches_tool_profile_and_row_key(self):
+        from codec_bench.encoders import Encoder
+        e1 = Encoder("FAAC x1", "/bin/true", tool_id="faac_x1", profile="lc")
+        e2 = Encoder("FAAC x1", "/bin/true", tool_id="faac_x1", profile="usac")
+        e3 = Encoder("FDK xHE", "/bin/true", tool_id="fdkenc", profile="usac")
+        e4 = Encoder("Ittiam", "/bin/true", tool_id="xaac_enc", profile="he")
+        all_encs = [e1, e2, e3, e4]
+        self.assertEqual(cd.filter_encoders(all_encs, None), all_encs)
+        self.assertEqual(cd.filter_encoders(all_encs, "faac*:usac,fdkenc*:usac"), [e2, e3])
+        self.assertEqual(cd.filter_encoders(all_encs, "xaac_enc_he"), [e4])
+        self.assertEqual(cd.filter_encoders(all_encs, "nonexistent:*"), [])
+
+    def test_every_xhe_encoder_is_scored_with_fdk(self):
+        from codec_bench.encoders import ExhaleEncoder, FDKEncEncoder, IttiamAACEncoder
+        cfg = {"mode": "audio", "rate": 48000, "channels": 2, "bitrate": 64}
+        with tempfile.TemporaryDirectory() as td:
+            def fake_measure(cmd, env=None):
+                for arg in cmd:
+                    if td in arg and arg.endswith(".m4a"):
+                        with open(arg.removeprefix("-ofile:"), "wb") as f:
+                            f.write(b"dummy")
+                return CompletedProcess(cmd, 0, b"", b""), 0.1, 1024
+            for encoder, fdk in ((IttiamAACEncoder("Ittiam", "/bin/true", profile="usac"), True),
+                                 (ExhaleEncoder("exhale", "/bin/true"), True),
+                                 (FDKEncEncoder("FDK", "/bin/true", profile="usac"), True),
+                                 (IttiamAACEncoder("Ittiam", "/bin/true", profile="he"), False)):
+                with patch.object(cd, "measure_peak_ram", side_effect=fake_measure), \
+                     patch.object(cd, "get_audio_info", return_value=(48000, 2)), \
+                     patch.object(cd, "get_audio_es_bytes", return_value=8000), \
+                     patch.object(cd, "input_signature", return_value="sig"), \
+                     patch.object(cd, "wav_conv", return_value=True), \
+                     patch.object(utils, "wav_conv", return_value=True), \
+                     patch.object(utils, "_wav_conv_ffmpeg", return_value=True), \
+                     patch.object(utils, "decode_validate", return_value=(True, "")) as ffmpeg_val, \
+                     patch.object(utils, "fdk_decode", return_value=(True, "")) as fdk_dec:
+                    res = cd.process_encoder_task(encoder, "48k_stereo_64k", cfg, "in.wav", td, td,
+                                                  skip_mos=True, skip_stereo=True, skip_transient=True)
+                self.assertTrue(res["decode_valid"], res["decode_error"])
+                self.assertEqual((fdk_dec.called, ffmpeg_val.called), (fdk, not fdk))
+                self.assertEqual((res["scoring_decoder"], res["decoder_id"]),
+                                 ("fdk", "fdk_aac_dec") if fdk else ("ffmpeg", "ffmpeg_aac"))
+
+    def test_xhe_scores_of_another_decoder_are_not_reused(self):
+        from codec_bench.encoders import ExhaleEncoder
+        exhale, name = ExhaleEncoder("exhale", "/bin/true"), "48k_stereo_64k"
+        rows = [cd.migrate_row({"row_key": "exhale_standard", "tool": "exhale", "profile": "standard", "scenario": name,
+                                "decode_valid": True, "mos": 4.0, "decoder_id": "ffmpeg_aac", "scoring_decoder": d})
+                for d in ("apple", "fdk")]
+        self.assertEqual([r["decoder_id"] for r in rows], ["apple", "fdk_aac_dec"])
+        self.assertEqual(cd.reusable_encoder_results(rows, [exhale], [name], {name: [exhale]}), rows[1:])
+
+    def test_the_conformance_reference_of_xhe_is_fdk(self):
+        from codec_bench import decoders
+        def fdk(_, wav):
+            with open(wav, "wb") as f:
+                f.write(b"fdk")
+            return True, ""
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(decoders, "fdk_decode", side_effect=fdk), \
+             patch.object(decoders, "safe_run", side_effect=AssertionError("ran ffmpeg")):
+            aac = os.path.join(td, "a.m4a")
+            open(aac, "wb").close()
+            with open(decoders.get_conformance_ref_wav(aac, td, "usac"), "rb") as f:
+                self.assertEqual(f.read(), b"fdk")
+
+    def test_get_audio_es_bytes_mp4_stsz_fallback(self):
+        import struct
+        def box(btype, body):
+            return struct.pack(">I4s", 8 + len(body), btype) + body
+        # Uniform sample_size = 100, count = 4 -> 400 bytes
+        stsz_uniform = box(b"stsz", struct.pack(">III", 0, 100, 4))
+        mp4_uniform = box(b"moov", box(b"trak", box(b"mdia", box(b"minf", box(b"stbl", stsz_uniform))))) + box(b"mdat", b"\x00" * 420)
+        # Per-sample table: [10, 20, 30] -> 60 bytes
+        stsz_table = box(b"stsz", struct.pack(">III3I", 0, 0, 3, 10, 20, 30))
+        mp4_table = box(b"moov", box(b"trak", box(b"mdia", box(b"minf", box(b"stbl", stsz_table))))) + box(b"mdat", b"\x00" * 80)
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "u.m4a")
+            p2 = os.path.join(td, "t.m4a")
+            with open(p1, "wb") as f:
+                f.write(mp4_uniform)
+            with open(p2, "wb") as f:
+                f.write(mp4_table)
+            with patch.object(utils, "safe_run", side_effect=RuntimeError("ffprobe failed")):
+                self.assertEqual(utils.get_audio_es_bytes(p1), 400)
+                self.assertEqual(utils.get_audio_es_bytes(p2), 60)
+
     def test_speech_preflight_checks_every_selected_scenario(self):
         names = [name for name, cfg in SCENARIOS.items() if cfg["mode"] == "speech"]
         self.assertGreaterEqual(len(names), 2)
@@ -68,6 +154,19 @@ class TestCompareDecoders(unittest.TestCase):
 
             snr = utils.compute_snr(wav1, wav2)
             self.assertEqual(snr, float("inf"))
+
+    def test_compute_snr_counts_the_audio_a_decoder_left_out(self):
+        import soundfile as sf
+        import numpy as np
+        data = np.random.uniform(-0.5, 0.5, 48000).astype(np.float32)
+        data[:4800] = 0.0
+        with tempfile.TemporaryDirectory() as td:
+            ref, cut = os.path.join(td, "ref.wav"), os.path.join(td, "cut.wav")
+            sf.write(ref, data, 48000)
+            for kept, low, high in ((64, -1.0, 1.0), (24000, 1.0, 6.0), (47000, 100.0, float("inf"))):
+                sf.write(cut, data[:kept], 48000)
+                snr = utils.compute_snr(ref, cut)
+                self.assertTrue(low <= snr <= high, (kept, snr))
 
     def test_compute_snr_aligns_periodic_multichannel(self):
         # Pure tones whose period divides the delay's neighbourhood make the
@@ -236,6 +335,12 @@ class TestConformanceDecodes(unittest.TestCase):
     @staticmethod
     def names(path):
         return sorted(n for n in os.listdir(path) if not n.startswith("."))
+
+    def test_a_profile_a_decoder_was_not_written_for_is_not_its_failure(self):
+        from codec_bench import decoders as dec
+        decoders = [dec.HelixAACDecoder("Helix", "/bin/true"), dec.FDKDecoder("FDK", "/bin/true")]
+        rows = [{"tool": d.name, "profile": p} for d in decoders for p in ("lc", "usac")]
+        self.assertEqual(cd.supported_decoder_rows(rows, decoders), [rows[0], rows[2], rows[3]])
 
     def test_they_are_deleted_once_every_decoder_has_used_them(self):
         with tempfile.TemporaryDirectory() as td:

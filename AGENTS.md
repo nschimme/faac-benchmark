@@ -34,3 +34,10 @@
   back-to-back run (see `scripts/amd64_denormal_perf_test.sh`).
 - `--skip-mos` still encodes the full corpus (it only skips scoring); use
   `--skip-encode` for a footprint/throughput-only run that shouldn't touch it.
+- `fdkdec` scores all xHE-AAC rows. FFmpeg must not validate or score them, as
+  it drops frames that FAAD3, FDK and Apple play.
+- FAAC encodes xHE-AAC only when built with `-Dencoder-usac=true`; without it
+  everything xHE-AAC about FAAC is skipped, not failed.
+- Scenarios with an `object_type` in `config.py` are left out of family names
+  and of the default list of `compare_codecs.py`. Select them with
+  `--scenarios xhe`.

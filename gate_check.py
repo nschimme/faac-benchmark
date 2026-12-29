@@ -37,6 +37,13 @@ def evaluate_gate(decoder_results, decoder_robustness_results):
     ok = True
 
     faad3_all = [r for r in decoder_results if _is_faad3(r)]
+    # A FAAD3 built without USAC refuses every xHE-AAC stream, which other
+    # encoders put into the matrix. One that takes some and refuses others fails.
+    for tool in sorted({r["tool"] for r in faad3_all}):
+        usac = [r for r in faad3_all if r["tool"] == tool and r.get("profile") == "usac"]
+        if usac and all("Unsupported configuration" in (r.get("decode_error") or "") for r in usac):
+            faad3_all = [r for r in faad3_all if not any(r is u for u in usac)]
+            lines.append(f"NOTE: {tool} has no xHE-AAC support, {len(usac)} streams not gated")
     intact_fail = [r for r in faad3_all if not r.get("decode_valid")]
     if intact_fail:
         ok = False

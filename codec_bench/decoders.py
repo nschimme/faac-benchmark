@@ -25,8 +25,8 @@ import platform
 from contextlib import contextmanager
 
 from utils import (ffmpeg_aac_footprint, get_binary_size, get_elf_section_sizes, get_ffmpeg_path,
-                   get_faad_path, ffmpeg_probe, durations_match, decode_validate, find_linked_lib,
-                   resolve_wrapper_target, is_system_library, flatten_arg_list,
+                   get_faad_path, get_fdkdec_path, ffmpeg_probe, durations_match, decode_validate, find_linked_lib,
+                   resolve_wrapper_target, is_system_library, flatten_arg_list, scoring_decoder, fdk_decode,
                    probe_version, make_unique_name_and_id, compute_snr, safe_run,
                    measure_delay_offset, measure_peak_ram, corrupt_adts_bitstream,
                    get_cached_ref_wav, scenario_channels, scenario_rate, wav_conv, corpus_dir)
@@ -93,6 +93,13 @@ class Decoder:
         self.rodata_size = sec_sizes.get("rodata", 0)
         self.bss_size = sec_sizes.get("bss", 0)
         self.data_size = sec_sizes.get("data", 0)
+
+    # Profiles the decoder was never written for. Asking for them would count a
+    # missing feature as failed decodes.
+    unsupported_profiles = ()
+
+    def supports_profile(self, profile):
+        return profile not in self.unsupported_profiles
 
     def get_decode_cmd(self, input_path, output_path):
         raise NotImplementedError
@@ -169,6 +176,8 @@ class AFConvertDecoder(Decoder):
 
 
 class HelixAACDecoder(Decoder):
+    unsupported_profiles = ("usac",)
+
     def __init__(self, name, binary_path, tool_id="helix_aac"):
         super().__init__(name, binary_path, tool_id, lib_name_substr=None)
         self.requires_adts = True
@@ -339,19 +348,7 @@ def get_decoder_instance(decoder_type="ffmpeg", binary_path=None, lib_override=N
     elif decoder_type in ("fdkdec", "fdk", "fdk_aac", "fdk_aac_dec"):
         f_bin = binary_path
         if not f_bin:
-            script_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            default_bin = os.path.join(script_root, "bin", "fdkdec")
-            if os.path.exists(default_bin):
-                f_bin = default_bin
-            else:
-                build_script = os.path.join(script_root, "scripts", "build_fdkdec.sh")
-                if os.path.exists(build_script):
-                    try:
-                        res = safe_run([build_script], capture_output=True, check=False)
-                        if res.returncode == 0 and res.stdout.strip() and os.path.exists(res.stdout.strip()):
-                            f_bin = res.stdout.strip()
-                    except Exception:
-                        pass
+            f_bin = get_fdkdec_path()
         ver = version
         if not ver and f_bin and os.path.exists(f_bin):
             # Builds against the system's library name its version instead.
@@ -498,19 +495,7 @@ def detect_decoders(args):
 
     fdkdec_bins = flatten_arg_list(getattr(args, "fdkdec_bin", None))
     if not fdkdec_bins:
-        script_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        default_bin = os.path.join(script_root, "bin", "fdkdec")
-        if os.path.exists(default_bin):
-            fdkdec_bins = [default_bin]
-        else:
-            build_script = os.path.join(script_root, "scripts", "build_fdkdec.sh")
-            if os.path.exists(build_script):
-                try:
-                    res = safe_run([build_script], capture_output=True, check=False)
-                    if res.returncode == 0 and res.stdout.strip() and os.path.exists(res.stdout.strip()):
-                        fdkdec_bins = [res.stdout.strip()]
-                except Exception:
-                    pass
+        fdkdec_bins = [b for b in [get_fdkdec_path()] if b]
 
     for f_bin in fdkdec_bins:
         if os.path.exists(f_bin):
@@ -557,8 +542,13 @@ def detect_decoders(args):
     return decoders
 
 
-def get_conformance_ref_wav(aac_path, cache_dir):
-    """FFmpeg's own decode of aac_path, cached by content hash so every
+# Row fields of the decoders that score (utils.scoring_decoder).
+SCORING_DECODER_IDS = {"ffmpeg": "ffmpeg_aac", "fdk": "fdk_aac_dec"}
+SCORING_DECODER_NAMES = {"ffmpeg": "FFmpeg AAC", "fdk": "FDK AAC"}
+
+
+def get_conformance_ref_wav(aac_path, cache_dir, profile="lc"):
+    """The scoring decoder's decode of aac_path (utils.scoring_decoder), cached by content hash so every
     decoder under test in a run reuses the same one conformance reference
     instead of re-decoding it once per decoder."""
     if not cache_dir or not aac_path or not os.path.exists(aac_path):
@@ -574,8 +564,12 @@ def get_conformance_ref_wav(aac_path, cache_dir):
     tmp = os.path.join(cache_dir, f"conformance_ref_{key}.tmp{os.getpid()}.wav")
     ffmpeg_bin = get_ffmpeg_path() or "ffmpeg"
     try:
-        res = safe_run([ffmpeg_bin, "-y", "-i", aac_path, "-sample_fmt", "s16", tmp], capture_output=True, check=False)
-        if res.returncode == 0 and os.path.exists(tmp):
+        if scoring_decoder(profile) == "fdk":
+            decoded = fdk_decode(aac_path, tmp)[0]
+        else:
+            decoded = safe_run([ffmpeg_bin, "-y", "-i", aac_path, "-sample_fmt", "s16", tmp],
+                               capture_output=True, check=False).returncode == 0
+        if decoded and os.path.exists(tmp):
             try:
                 os.replace(tmp, cached)
             except OSError:
@@ -595,19 +589,19 @@ def get_conformance_ref_wav(aac_path, cache_dir):
     return None
 
 
-def get_conformance_ref_offset(ref_path, ffmpeg_ref_wav, cache_dir):
-    """Sample offset of the cached ffmpeg reference decode vs the original
-    source WAV, disk-cached by (ref_path, ffmpeg_ref_wav) like
+def get_conformance_ref_offset(ref_path, conf_ref_wav, cache_dir):
+    """Sample offset of the cached reference decode vs the original
+    source WAV, disk-cached by (ref_path, conf_ref_wav) like
     get_conformance_ref_wav so it is computed once per bitstream and every
     decoder under test in a run reuses it, instead of each one
     cross-correlating its own output against the original from scratch.
     Returns (lag_samples, lag_ms), either possibly None on failure."""
-    if not cache_dir or not ref_path or not ffmpeg_ref_wav or not os.path.exists(ref_path) or not os.path.exists(ffmpeg_ref_wav):
+    if not cache_dir or not ref_path or not conf_ref_wav or not os.path.exists(ref_path) or not os.path.exists(conf_ref_wav):
         return None, None
     os.makedirs(cache_dir, exist_ok=True)
     import hashlib
     import json
-    key = hashlib.sha1(f"{os.path.abspath(ref_path)}|{os.path.abspath(ffmpeg_ref_wav)}".encode()).hexdigest()[:16]
+    key = hashlib.sha1(f"{os.path.abspath(ref_path)}|{os.path.abspath(conf_ref_wav)}".encode()).hexdigest()[:16]
     cached = os.path.join(cache_dir, f"conformance_offset_{key}.json")
     if os.path.exists(cached):
         try:
@@ -617,7 +611,7 @@ def get_conformance_ref_offset(ref_path, ffmpeg_ref_wav, cache_dir):
         except Exception:
             pass
 
-    lag_samples, lag_ms = measure_delay_offset(ref_path, ffmpeg_ref_wav)
+    lag_samples, lag_ms = measure_delay_offset(ref_path, conf_ref_wav)
     tmp = cached + f".tmp{os.getpid()}"
     try:
         with open(tmp, "w") as f:
@@ -962,15 +956,19 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
             if v_channels >= 2 and dec_channels == 1:
                 mono_downmix = True
 
+            profile = res_item.get("profile", "lc")
+            # A saved xHE-AAC row may carry the score of another decoder.
             encoder_mos = res_item.get("mos")
-            ffmpeg_ref_wav = score_key = cached = None
+            if profile == "usac" and res_item.get("scoring_decoder") != scoring_decoder(profile):
+                encoder_mos = None
+            conf_ref_wav = score_key = cached = None
             if ref_path and os.path.exists(ref_path):
-                ffmpeg_ref_wav = get_conformance_ref_wav(aac_path, conformance_dir or ref_cache_dir)
+                conf_ref_wav = get_conformance_ref_wav(aac_path, conformance_dir or ref_cache_dir, profile)
                 if score_cache:
                     score_key = score_cache.key(
-                        "decoder", ref_path, output_path, ffmpeg_ref_wav, rate=v_rate, channels=v_channels,
+                        "decoder", ref_path, output_path, conf_ref_wav, rate=v_rate, channels=v_channels,
                         mode=mode_str, skip_mos=skip_mos, encoder_mos=encoder_mos,
-                        is_reference=decoder.tool_id == "ffmpeg_aac")
+                        is_reference=decoder.tool_id == SCORING_DECODER_IDS[scoring_decoder(profile)])
                     cached = score_cache.get(score_key)
 
             if cached:
@@ -1007,8 +1005,9 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                     except Exception:
                         ic_err_val = None
 
-                # FFmpeg decoding itself IS the conformance reference; every
-                # other decoder is measured against it, the same way as the
+                # The scoring decoder (FFmpeg, or FDK for xHE-AAC) IS the
+                # conformance reference; every other decoder is measured
+                # against it, the same way as the
                 # codec-quality snr_db above but against the reference
                 # *decode* rather than the source WAV -- this isolates
                 # decoder bugs from encoder lossy-compression error. That
@@ -1017,27 +1016,27 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                 # every decoder under test in this run rather than
                 # re-decoded per decoder.
                 base_lag, base_lag_ms = (None, None)
-                if ffmpeg_ref_wav:
+                if conf_ref_wav:
                     # The reference decode's own offset vs the original is
                     # also computed once per bitstream and cached; every
                     # decoder's alignment vs the original is then this base
                     # offset plus its own (much cheaper, already-aligned)
                     # offset vs the reference decode, instead of each decoder
                     # re-correlating a full window against the original.
-                    base_lag, base_lag_ms = get_conformance_ref_offset(ref_path, ffmpeg_ref_wav, conformance_dir or ref_cache_dir)
+                    base_lag, base_lag_ms = get_conformance_ref_offset(ref_path, conf_ref_wav, conformance_dir or ref_cache_dir)
 
-                if decoder.tool_id == "ffmpeg_aac":
+                if decoder.tool_id == SCORING_DECODER_IDS[scoring_decoder(profile)]:
                     conformance_snr_db = "ref"
                     gapless_offset_samples, alignment_delay_ms = base_lag, base_lag_ms
                     if not skip_mos and encoder_mos is not None:
-                        # This *is* the ffmpeg decode the encoder phase already
+                        # This *is* the decode the encoder phase already
                         # scored -- reuse that MOS instead of re-scoring it.
                         mos_val, mos_source = encoder_mos, "inherited"
                 else:
                     rel_lag, rel_lag_ms = (None, None)
-                    if ffmpeg_ref_wav:
-                        conformance_snr_db = compute_snr(ffmpeg_ref_wav, output_path)
-                        rel_lag, rel_lag_ms = measure_delay_offset(ffmpeg_ref_wav, output_path)
+                    if conf_ref_wav:
+                        conformance_snr_db = compute_snr(conf_ref_wav, output_path)
+                        rel_lag, rel_lag_ms = measure_delay_offset(conf_ref_wav, output_path)
 
                     if base_lag is not None and rel_lag is not None:
                         gapless_offset_samples = base_lag + rel_lag
@@ -1047,9 +1046,9 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                         inherit_ok = (isinstance(conformance_snr_db, (int, float))
                                       and conformance_snr_db >= CONFORMANCE_SNR_FLOOR_DB
                                       and encoder_mos is not None
-                                      and durations_match(ffmpeg_ref_wav, output_path))
+                                      and durations_match(conf_ref_wav, output_path))
                         if inherit_ok:
-                            # Perceptually identical to the ffmpeg decode
+                            # Perceptually identical to the reference decode
                             # already scored in the encoder phase -- reuse
                             # its MOS instead of launching a fresh scorer.
                             mos_val, mos_source = encoder_mos, "inherited"
@@ -1081,7 +1080,7 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                             except Exception as e:
                                 print(f"Decoder MOS calculation failed for {scenario_name}/{sample}: {e}")
 
-                if score_key and ffmpeg_ref_wav and (skip_mos or mos_val is not None):
+                if score_key and conf_ref_wav and (skip_mos or mos_val is not None):
                     kept = score_cache.put(score_key, dict(zip(DECODE_SCORE_FIELDS, (
                         snr_db, ic_err_val, conformance_snr_db, alignment_delay_ms,
                         gapless_offset_samples, gapless_length_delta, mos_val, mos_source,

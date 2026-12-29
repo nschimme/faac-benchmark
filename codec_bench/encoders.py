@@ -17,12 +17,12 @@ import wave
 import json
 import re
 
-from utils import (ffmpeg_aac_footprint, get_binary_size, get_elf_section_sizes, get_ffmpeg_path,
+from utils import (ffmpeg_aac_footprint, ffmpeg_probe, get_audio_es_bytes, get_binary_size, get_elf_section_sizes, get_ffmpeg_path,
                    safe_run, find_linked_lib, is_faac_legacy, resolve_wrapper_target,
                    guess_lib_version_from_path, is_system_library, flatten_arg_list,
                    probe_version, make_unique_name_and_id, hosted_codec_ver)
 
-PROFILE_LABELS = {"lc": "LC", "he": "HE-v1", "hev2": "HE-v2", "standard": "Other codecs", "xhe": "xHE-AAC", "usac": "xHE-AAC"}
+PROFILE_LABELS = {"lc": "LC", "he": "HE-v1", "hev2": "HE-v2", "standard": "Other codecs", "usac": "xHE-AAC"}
 
 def profile_label(profile):
     return PROFILE_LABELS.get(profile, profile.upper())
@@ -81,6 +81,9 @@ class Encoder:
         self.rodata_size = sec_sizes.get("rodata", 0)
         self.bss_size = sec_sizes.get("bss", 0)
         self.data_size = sec_sizes.get("data", 0)
+
+    # What a reader has to know about how the harness runs the encoder.
+    report_note = None
 
     def supports_scenario(self, bitrate_kbps, channels, sample_rate):
         if self.profile in ("he", "hev2") and sample_rate < 32000:
@@ -157,6 +160,11 @@ class FAACEncoder(Encoder):
         if adts:
             self.file_ext = ".aac"
 
+    def supports_scenario(self, bitrate_kbps, channels, sample_rate):
+        if self.profile == "usac" and channels > 2:
+            return False, f"FAAC xHE-AAC supports max 2 channels (got {channels})"
+        return super().supports_scenario(bitrate_kbps, channels, sample_rate)
+
     def get_encode_cmd(self, input_path, output_path, bitrate_kbps, channels, sample_rate,
                        rate_control=None, vbr_q=None):
         rate_control = rate_control or self.default_rate_control
@@ -179,6 +187,8 @@ class FAACEncoder(Encoder):
                 cmd.extend(["--object-type", "he-aac-v2"])
             elif self.profile == "lc":
                 cmd.extend(["--object-type", "lc"])
+            elif self.profile == "usac":
+                cmd.extend(["--object-type", "usac"])
         if not self.pns:
             # older builds take a level instead
             env = self.get_run_env() or None
@@ -294,12 +304,31 @@ class IttiamAACEncoder(Encoder):
             aot = "5"
         elif self.profile == "hev2":
             aot = "29"
-        elif self.profile in ("usac", "xhe"):
+        elif self.profile == "usac":
             aot = "42"
         cmd = [self.binary_path, f"-ifile:{input_path}", f"-ofile:{output_path}", f"-br:{bps}", f"-aot:{aot}"]
         if self.profile != "usac":
             cmd.append("-adts:1")
         return cmd
+
+
+class FDKEncEncoder(Encoder):
+    # scripts/fdkenc over AOSP's FDK encoders, linked statically, so the codec
+    # footprint is the binary itself.
+    AOT = {"lc": "2", "he": "5", "hev2": "29", "usac": "42"}
+
+    def __init__(self, name, binary_path, tool_id="fdkenc", profile="lc"):
+        super().__init__(name, binary_path, tool_id, profile, lib_name_substr=None)
+        self.file_ext = ".m4a"
+
+    def supports_scenario(self, bitrate_kbps, channels, sample_rate):
+        if self.profile == "usac" and channels > 2:
+            return False, f"FDK xHE-AAC supports max 2 channels (got {channels})"
+        return super().supports_scenario(bitrate_kbps, channels, sample_rate)
+
+    def get_encode_cmd(self, input_path, output_path, bitrate_kbps, channels, sample_rate):
+        return [self.binary_path, f"-ifile:{input_path}", f"-ofile:{output_path}",
+                f"-br:{bitrate_kbps * 1000}", f"-aot:{self.AOT[self.profile]}"]
 
 
 class AFConvertEncoder(Encoder):
@@ -374,41 +403,82 @@ class LameEncoder(Encoder):
         return [self.binary_path, "-b", str(bitrate_kbps), "-s", str(sample_rate / 1000.0), input_path, output_path]
 
 
+# What exhale's presets give on the corpus, in kbps by sample rate and channels.
+# Its presets set a quality, and the rates it documents hold for 48 kHz stereo only.
+# Left out are presets it refuses at a rate and those another one beats at no more
+# bits: that is most with SBR (a-g) below 48 kHz.
+EXHALE_PRESET_RATES = {
+    (16000, 1): {"0": 14, "1": 16, "2": 18, "3": 23, "5": 24, "6": 26, "7": 29, "8": 30},
+    (24000, 1): {"0": 17, "1": 21, "2": 25, "3": 31, "5": 38, "6": 42},
+    (32000, 2): {"0": 54, "1": 72, "2": 91, "3": 109, "4": 122, "5": 137, "6": 148, "7": 163, "8": 182, "9": 192},
+    (44100, 2): {"a": 43, "b": 55, "1": 70, "2": 87, "3": 106, "4": 119, "5": 137, "6": 152, "7": 169, "8": 190,
+                 "9": 204},
+    (48000, 2): {"a": 43, "b": 55, "c": 67, "d": 80, "e": 92, "f": 102,
+                 "0": 54, "1": 72, "2": 85, "3": 104, "4": 116, "5": 134, "6": 149, "7": 167, "8": 191, "9": 205},
+}
+
+
 class ExhaleEncoder(Encoder):
-    def __init__(self, name, binary_path, tool_id="exhale", profile="standard", is_ffmpeg=False):
-        base = os.path.basename(binary_path or "").lower()
-        if "ffmpeg" in base:
-            is_ffmpeg = True
-        lib_substr = "exhale" if not is_ffmpeg else None
-        super().__init__(name, binary_path, tool_id, profile, lib_name_substr=lib_substr)
-        self.is_ffmpeg = is_ffmpeg
+    report_note = ("has presets instead of bitrates. Each clip gets the preset closest to the target, "
+                   "found by trial; the speed is that of the final encode.")
+
+    def __init__(self, name, binary_path, tool_id="exhale"):
+        super().__init__(name, binary_path, tool_id, "usac", lib_name_substr="exhale")
         self.file_ext = ".m4a"
 
+    def preset_rates(self, channels, sample_rate):
+        """What each preset gives on average, in kbps."""
+        rate, ch = min(EXHALE_PRESET_RATES, key=lambda k: ((k[1] == 1) != (channels == 1), abs(k[0] - sample_rate)))
+        return {preset: kbps * channels / ch for preset, kbps in EXHALE_PRESET_RATES[(rate, ch)].items()
+                if channels <= 2 or preset.isdigit()}  # no SBR for multichannel
+
+    def select_preset(self, bitrate_kbps, channels, sample_rate):
+        """Return (preset, expected kbps) closest to the target; SBR presets win ties."""
+        rates = self.preset_rates(channels, sample_rate)
+        preset = min(rates, key=lambda p: abs(rates[p] - bitrate_kbps))
+        return preset, rates[preset]
+
+    def supports_scenario(self, bitrate_kbps, channels, sample_rate):
+        preset, expected = self.select_preset(bitrate_kbps, channels, sample_rate)
+        if bitrate_kbps > 0 and abs(expected - bitrate_kbps) / bitrate_kbps > 0.15:
+            return False, f"exhale closest preset '{preset}' ({expected:.0f} kbps) is >15% off target {bitrate_kbps} kbps"
+        return super().supports_scenario(bitrate_kbps, channels, sample_rate)
+
     def get_encode_cmd(self, input_path, output_path, bitrate_kbps, channels, sample_rate):
-        if self.is_ffmpeg:
-            return [self.binary_path, "-y", "-i", input_path, "-c:a", "libmpeghdec", "-b:a", f"{bitrate_kbps}k", "-ac", str(channels), output_path]
+        preset = self.preset_for_clip(input_path, bitrate_kbps, channels, sample_rate)
+        return [self.binary_path, preset, input_path, output_path]
 
-        # Map target bitrate (kbps) to exhale quality mode 1..9
-        if bitrate_kbps <= 28:
-            mode = 1
-        elif bitrate_kbps <= 40:
-            mode = 2
-        elif bitrate_kbps <= 56:
-            mode = 3
-        elif bitrate_kbps <= 72:
-            mode = 4
-        elif bitrate_kbps <= 88:
-            mode = 5
-        elif bitrate_kbps <= 112:
-            mode = 6
-        elif bitrate_kbps <= 144:
-            mode = 7
-        elif bitrate_kbps <= 176:
-            mode = 8
-        else:
-            mode = 9
+    def measure_preset(self, preset, input_path):
+        """The kbps a preset gives on a clip, or None."""
+        duration = ffmpeg_probe(input_path) if os.path.exists(input_path) else None
+        if not duration:
+            return None
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "trial.m4a")
+            try:
+                res = safe_run([self.binary_path, preset, input_path, out], capture_output=True, check=False)
+            except OSError:
+                return None  # The encode itself reports this.
+            size = get_audio_es_bytes(out) if res.returncode == 0 and os.path.exists(out) else None
+        return size * 8 / duration / 1000 if size else None
 
-        return [self.binary_path, str(mode), input_path, output_path]
+    def preset_for_clip(self, input_path, bitrate_kbps, channels, sample_rate):
+        """The preset that comes closest to the target on this clip.
+
+        exhale is VBR only. One preset for all clips would give the hard ones more
+        bits than the encoders that hold the rate have for them.
+        """
+        first, _ = self.select_preset(bitrate_kbps, channels, sample_rate)
+        rates = self.preset_rates(channels, sample_rate)
+        measured, preset = {}, first
+        while preset not in measured:
+            kbps = self.measure_preset(preset, input_path)
+            if not kbps:
+                return first
+            measured[preset] = kbps
+            scale = kbps / rates[preset]
+            preset = min(rates, key=lambda p: abs(measured.get(p, rates[p] * scale) - bitrate_kbps))
+        return min(measured, key=lambda p: abs(measured[p] - bitrate_kbps))
 
 
 def probe_faac_version(faac_path, lib_override=None):
@@ -513,6 +583,21 @@ def get_encoder_instance(encoder_type="faac", binary_path=None, lib_override=Non
         display_name = f"Ittiam AAC {ver}" if ver else "Ittiam AAC"
         return IttiamAACEncoder(display_name, x_bin, "xaac_enc", profile)
 
+    elif encoder_type in ("fdkenc", "fdk_xhe", "fdkxhe", "fdk_xheaac"):
+        f_bin = binary_path
+        script_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if not f_bin:
+            default_bin = os.path.join(script_root, "bin", "fdkenc")
+            if os.path.exists(default_bin):
+                f_bin = default_bin
+            else:
+                f_bin = shutil.which("fdkenc")
+        ver = version
+        if not ver and f_bin and os.path.exists(f_bin):
+            ver = probe_version(f_bin, ["-v", "--version"], [r"fdkenc\s+\(.*(AOSP \d{4}-\d{2})\)"])
+        display_name = f"FDK {ver}" if ver else "FDK AAC"
+        return FDKEncEncoder(display_name, f_bin, "fdkenc", "usac" if profile == "auto" else profile)
+
     elif encoder_type in ("afconvert", "apple"):
         a_bin = binary_path or shutil.which("afconvert")
         ver = version
@@ -546,19 +631,12 @@ def get_encoder_instance(encoder_type="faac", binary_path=None, lib_override=Non
         return LameEncoder(display_name, l_bin, "lame", "standard")
 
     elif encoder_type in ("exhale", "xhe", "xhe_aac", "xheaac", "usac"):
-        e_bin = binary_path or shutil.which("exhale") or get_ffmpeg_path()
-        is_ff = bool(e_bin and "ffmpeg" in os.path.basename(e_bin).lower())
+        e_bin = binary_path or shutil.which("exhale")
         ver = version
         if not ver and e_bin and os.path.exists(e_bin):
-            if is_ff:
-                res = safe_run([e_bin, "-version"], capture_output=True, check=False)
-                m = re.search(r"ffmpeg version (\S+)", res.stdout or "")
-                ver = m.group(1) if m else None
-            else:
-                ver = probe_version(e_bin, ["-v", "--version", "-h", "-help"], [r"exhale\s+v?(\d+\.\d+(?:\.\d+)*)"])
-        tag = "exhale" if not is_ff else "FFmpeg"
-        display_name = f"xHE-AAC ({tag}) {ver}" if ver else f"xHE-AAC ({tag})"
-        return ExhaleEncoder(display_name, e_bin, "exhale", profile, is_ffmpeg=is_ff)
+            ver = probe_version(e_bin, ["-v", "--version", "-h", "-help"], [r"exhale\s+v?(\d+\.\d+(?:\.\d+)*)"])
+        display_name = f"exhale {ver}" if ver else "exhale"
+        return ExhaleEncoder(display_name, e_bin, "exhale")
 
     else:
         if os.path.exists(encoder_type):
@@ -593,7 +671,14 @@ def probe_encoder_capability(encoder, bitrate_kbps=None, channels=2, sample_rate
                 w.setnchannels(channels)
                 w.setsampwidth(2)
                 w.setframerate(sample_rate)
-                w.writeframes(b"\x00\x00" * sample_rate * channels)
+                # Low-level tone, not silence: FDK's loudness measurement rejects
+                # all-zero input at Config_Finalize.
+                import math
+                frames = bytearray()
+                for i in range(sample_rate):
+                    v = int(0.1 * 32767 * math.sin(2 * math.pi * 1000 * i / sample_rate))
+                    frames += v.to_bytes(2, "little", signed=True) * channels
+                w.writeframes(bytes(frames))
             cmd = encoder.get_encode_cmd(dummy_wav, out_file, bitrate_kbps, channels, sample_rate)
             res = safe_run(cmd, env=encoder.get_run_env() or None, capture_output=True, check=False)
             if res.returncode != 0:
@@ -648,7 +733,9 @@ def detect_encoders(args):
         # encoder-ps (which rejects it) drops out here instead of AUTO quietly
         # encoding the probe as LC/v1.
         if not legacy:
-            for p in ("he", "hev2"):
+            # usac needs a build with encoder-usac; without it the CLI rejects
+            # the object type and the probe drops the row.
+            for p in ("he", "hev2", "usac"):
                 enc_p = FAACEncoder(name, f_bin, tool_id, p, lib_override=f_lib)
                 if probe_encoder_capability(enc_p):
                     encoders.append(enc_p)
@@ -668,6 +755,18 @@ def detect_encoders(args):
                 if probe_encoder_capability(enc):
                     encoders.append(enc)
 
+    fdkenc_bin = getattr(args, "fdkenc_bin", None)
+    if not fdkenc_bin:
+        default_bin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "fdkenc")
+        fdkenc_bin = default_bin if os.path.exists(default_bin) else shutil.which("fdkenc")
+    fdkenc_rows = []
+    if fdkenc_bin and os.path.exists(fdkenc_bin):
+        ver = probe_version(fdkenc_bin, ["-v", "--version"], [r"fdkenc\s+\(.*(AOSP \d{4}-\d{2})\)"])
+        name, tool_id = make_unique_name_and_id("FDK" if ver else "FDK AAC", ver, "fdkenc", existing_names, existing_ids)
+        rows = [FDKEncEncoder(name, fdkenc_bin, tool_id, p) for p in FDKEncEncoder.AOT]
+        fdkenc_rows = [enc for enc in rows if probe_encoder_capability(enc, 64 if enc.profile == "usac" else None)]
+        encoders.extend(fdkenc_rows)
+
     fdkaac_bins = flatten_arg_list(getattr(args, "fdkaac_bin", None))
     if not fdkaac_bins:
         which_fdk = shutil.which("fdkaac")
@@ -678,7 +777,9 @@ def detect_encoders(args):
         ver = probe_version(f_bin, ["-h", "--help"], [r"fdkaac\s+v?(\d+\.\d+(?:\.\d+)*)"])
         name, tool_id = make_unique_name_and_id("fdkaac", ver, "fdkaac", existing_names, existing_ids)
 
-        for p in ["lc", "he", "hev2"]:
+        # The same encoder from an older source, unless it was asked for.
+        covered = {enc.profile for enc in fdkenc_rows} if not getattr(args, "fdkaac_bin", None) else set()
+        for p in [p for p in ("lc", "he", "hev2") if p not in covered]:
             enc = FDKAACEncoder(name, f_bin, tool_id, p)
             if probe_encoder_capability(enc):
                 encoders.append(enc)
@@ -790,10 +891,11 @@ def detect_encoders(args):
             if probe_encoder_capability(enc):
                 encoders.append(enc)
 
-        if getattr(args, "include_other_codecs", False):
-            enc_usac = IttiamAACEncoder(name, x_bin, tool_id, "usac")
-            if probe_encoder_capability(enc_usac, bitrate_kbps=64):
-                encoders.append(enc_usac)
+        # xHE (USAC) is a first-class comparison target: detect Ittiam's
+        # operating point (64/96 kbps) whenever the encoder is present.
+        enc_usac = IttiamAACEncoder(name, x_bin, tool_id, "usac")
+        if probe_encoder_capability(enc_usac, bitrate_kbps=64):
+            encoders.append(enc_usac)
 
     afconvert_bin = getattr(args, "afconvert_bin", None) or shutil.which("afconvert")
     if afconvert_bin and os.path.exists(afconvert_bin):
@@ -811,6 +913,14 @@ def detect_encoders(args):
             enc = AFConvertEncoder(name, afconvert_bin, tool_id, p)
             if probe_encoder_capability(enc):
                 encoders.append(enc)
+
+    exhale_bin = getattr(args, "exhale_bin", None) or getattr(args, "xhe_bin", None) or shutil.which("exhale")
+    if exhale_bin and os.path.exists(exhale_bin):
+        ver = probe_version(exhale_bin, ["-v", "--version", "-h", "-help"], [r"exhale\s+v?(\d+\.\d+(?:\.\d+)*)"])
+        name, tool_id = make_unique_name_and_id("exhale", ver, "exhale", existing_names, existing_ids)
+        enc = ExhaleEncoder(name, exhale_bin, tool_id)
+        if probe_encoder_capability(enc, bitrate_kbps=48):
+            encoders.append(enc)
 
     if getattr(args, "include_other_codecs", False):
         opusenc_bin = getattr(args, "opusenc_bin", None) or shutil.which("opusenc") or ffmpeg_bin
@@ -832,20 +942,5 @@ def detect_encoders(args):
             enc = LameEncoder(name, lame_bin, tool_id, "standard")
             if probe_encoder_capability(enc, bitrate_kbps=128):
                 encoders.append(enc)
-
-        exhale_bin = getattr(args, "exhale_bin", None) or getattr(args, "xhe_bin", None) or shutil.which("exhale")
-        if exhale_bin and os.path.exists(exhale_bin):
-            ver = probe_version(exhale_bin, ["-v", "--version", "-h", "-help"], [r"exhale\s+v?(\d+\.\d+(?:\.\d+)*)"])
-            name, tool_id = make_unique_name_and_id("xHE-AAC (exhale)", ver, "exhale", existing_names, existing_ids)
-            enc = ExhaleEncoder(name, exhale_bin, tool_id, "standard", is_ffmpeg=False)
-            if probe_encoder_capability(enc, bitrate_kbps=48):
-                encoders.append(enc)
-        elif ffmpeg_bin and os.path.exists(ffmpeg_bin):
-            res_codecs = safe_run([ffmpeg_bin, "-codecs"], capture_output=True, check=False)
-            if "libmpeghdec" in (res_codecs.stdout or "") or "xhe_aac" in (res_codecs.stdout or ""):
-                name, tool_id = make_unique_name_and_id("xHE-AAC (FFmpeg)", ffmpeg_ver, "exhale_ffmpeg", existing_names, existing_ids)
-                enc = ExhaleEncoder(name, ffmpeg_bin, tool_id, "standard", is_ffmpeg=True)
-                if probe_encoder_capability(enc, bitrate_kbps=48):
-                    encoders.append(enc)
 
     return encoders

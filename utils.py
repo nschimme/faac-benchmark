@@ -506,6 +506,15 @@ def compute_snr(ref_wav_path, cand_wav_path):
         r_aligned = r_aligned[:n]
         c_aligned = c_aligned[:n]
 
+        if len(c_data) < (1 - DURATION_TOLERANCE) * len(r_data):
+            # The audio a decoder left out is an error, not a shorter comparison:
+            # a few samples of silence would match any clip that starts silent.
+            r_aligned = r_data
+            c_aligned = np.zeros((len(r_data), c_data.shape[1]), dtype=c_data.dtype)
+            start = max(best_lag, 0)
+            tail = c_data[max(-best_lag, 0):][:len(r_data) - start]
+            c_aligned[start:start + len(tail)] = tail
+
         ref_power = float(np.mean(r_aligned ** 2))
         err_power = float(np.mean((r_aligned - c_aligned) ** 2))
 
@@ -968,7 +977,10 @@ def ffmpeg_probe(path):
     except Exception:
         return None
 
-def durations_match(ref_path, deg_path, tol=0.03):
+DURATION_TOLERANCE = 0.03
+
+
+def durations_match(ref_path, deg_path, tol=DURATION_TOLERANCE):
     """False when the decoded file's duration differs from the reference by
     more than `tol` (fraction of reference). Unprobeable files count as a match; a
     zero-length decode against a non-empty reference does not."""
@@ -979,12 +991,80 @@ def durations_match(ref_path, deg_path, tol=0.03):
         return deg_dur <= 0
     return abs(ref_dur - deg_dur) / ref_dur <= tol
 
+def _mp4_es_bytes_fallback(path):
+    """Pure-Python MP4 box parser fallback when ffprobe rejects a stream (e.g. non-2:1 USAC SBR).
+
+    Sums sample sizes from `stsz` boxes (uniform sample_size or per-sample table),
+    falling back to total `mdat` payload bytes if no `stsz` is present.
+    """
+    import struct
+    if not path.lower().endswith((".m4a", ".mp4")):
+        return None
+    containers = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"udta", b"meta"}
+    try:
+        file_size = os.path.getsize(path)
+        stsz_total = 0
+        has_stsz = False
+        mdat_total = 0
+        with open(path, "rb") as f:
+            def walk(start, end):
+                nonlocal stsz_total, has_stsz, mdat_total
+                pos = start
+                while pos + 8 <= end:
+                    f.seek(pos)
+                    hdr = f.read(8)
+                    if len(hdr) < 8:
+                        break
+                    size, btype = struct.unpack(">I4s", hdr)
+                    hdr_len = 8
+                    if size == 1:
+                        ext = f.read(8)
+                        if len(ext) < 8:
+                            break
+                        size = struct.unpack(">Q", ext)[0]
+                        hdr_len = 16
+                    elif size == 0:
+                        size = end - pos
+                    if size < hdr_len or pos + size > end:
+                        break
+                    body_start = pos + hdr_len
+                    body_end = pos + size
+                    if btype == b"stsz":
+                        if body_end - body_start >= 12:
+                            f.seek(body_start + 4)  # skip version+flags
+                            sample_size, count = struct.unpack(">II", f.read(8))
+                            if sample_size > 0:
+                                stsz_total += sample_size * count
+                                has_stsz = True
+                            elif body_end - (body_start + 12) >= count * 4:
+                                raw = f.read(count * 4)
+                                if count:
+                                    stsz_total += sum(struct.unpack(f">{count}I", raw))
+                                has_stsz = True
+                    elif btype == b"mdat":
+                        mdat_total += body_end - body_start
+                    elif btype in containers:
+                        child_start = body_start + 4 if btype == b"meta" else body_start
+                        if child_start < body_end:
+                            walk(child_start, body_end)
+                    pos = body_end
+            walk(0, file_size)
+        if has_stsz and stsz_total > 0:
+            return stsz_total
+        if mdat_total > 0:
+            return mdat_total
+    except Exception:
+        pass
+    return None
+
+
 def get_audio_es_bytes(path):
     """Calculates pure audio elementary stream payload size in bytes, excluding container metadata & padding.
 
     MP4/M4A containers add 1.5KB-2KB of ftyp/moov atom overhead. On short benchmark clips,
     container overhead distorts bitrate metrics. This uses ffprobe packet inspection
-    to sum the exact audio payload bytes. Returns None if inspection fails.
+    to sum the exact audio payload bytes, falling back to MP4 stsz/mdat parsing when
+    ffprobe cannot open a stream (e.g. non-2:1 USAC SBR). Returns None if inspection fails.
     """
     if not path or not os.path.exists(path):
         return None
@@ -1004,7 +1084,7 @@ def get_audio_es_bytes(path):
     except Exception:
         pass
 
-    return None
+    return _mp4_es_bytes_fallback(path)
 
 def decode_validate(path):
     """Validates that an AAC file decodes cleanly with ffmpeg.
@@ -1024,6 +1104,19 @@ def decode_validate(path):
         return True, ""
     except Exception as e:
         return False, str(e)
+
+def decode_validate_faad(path, faad):
+    """decode_validate for the xHE-AAC scenarios: FFmpeg lacks some of its tools."""
+    with tempfile.TemporaryDirectory() as td:
+        wav = os.path.join(td, "faad.wav")
+        try:
+            r = subprocess.run([faad, "-q", "--strict", "-o", wav, path], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return False, str(e)
+        if r.returncode != 0 or not os.path.exists(wav):
+            return False, (r.stderr or r.stdout).strip()[-300:] or f"faad exited {r.returncode}"
+        return True, ""
+
 
 def _wav_conv_faad(input_path, output_path, rate=None, channels=None):
     faad_bin = get_faad_path()
@@ -1072,6 +1165,87 @@ def _wav_conv_faad(input_path, output_path, rate=None, channels=None):
                 return False
         except Exception:
             return False
+
+def fdkdec_stale(binary):
+    """True for a bin/fdkdec that was built from other sources, or with the system's
+    libfdk-aac. An old one trims xHE-AAC with SBR by the wrong delay, which reads as
+    a stereo error."""
+    scripts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts")
+    current = hashlib.sha256()
+    try:
+        for name in ("fdkdec/fdkdec.c", "build_fdkdec.sh", "aosp_aac.sh"):
+            with open(os.path.join(scripts, name), "rb") as src:
+                current.update(src.read())
+        with open(binary + ".src") as f:
+            return f.read().strip() != current.hexdigest()
+    except OSError:
+        return True
+
+
+def get_fdkdec_path():
+    """$FDKDEC_BIN, else bin/fdkdec, built if it is missing or stale, else one on
+    PATH. None if there is none that can be trusted."""
+    explicit = os.environ.get("FDKDEC_BIN")
+    if explicit:
+        return explicit
+    script_root = os.path.dirname(os.path.abspath(__file__))
+    local = os.path.join(script_root, "bin", "fdkdec")
+    if os.path.exists(local) and not fdkdec_stale(local):
+        return local
+    try:
+        r = subprocess.run([os.path.join(script_root, "scripts", "build_fdkdec.sh")], capture_output=True, text=True)
+        if r.returncode == 0 and os.path.exists(local):
+            return local
+        reason = ((r.stderr or "").strip().splitlines() or [f"exit code {r.returncode}"])[-1]
+    except OSError as e:
+        reason = str(e)
+    if os.path.exists(local):
+        print(f"Warning: {local} is out of date and could not be rebuilt ({reason}); not using it", file=sys.stderr)
+        return None
+    return shutil.which("fdkdec")
+
+
+def fdk_decode(input_path, wav_path):
+    """Decodes with fdkdec; returns (ok, error text). fdkdec exits 0 after
+    logging "err 0x..." for frames it could not decode, so those lines count
+    as failures too."""
+    fdk = get_fdkdec_path()
+    if not fdk:
+        return False, "fdkdec not found"
+    try:
+        r = subprocess.run([fdk, input_path, wav_path], capture_output=True, text=True)
+    except Exception as e:
+        return False, str(e)
+    text = (r.stdout or "") + (r.stderr or "")
+    bad = [l for l in text.splitlines() if " err 0x" in l]
+    if r.returncode != 0 or not os.path.exists(wav_path) or bad:
+        return False, "\n".join(bad[:3]) or f"fdkdec exited {r.returncode}"
+    return True, ""
+
+
+def scoring_decoder(profile):
+    """The decoder that scores an encoder's rows. FFmpeg drops xHE-AAC frames that
+    other decoders accept, and one decoder for all encoders keeps them comparable."""
+    return "fdk" if profile == "usac" else "ffmpeg"
+
+
+def decode_validate_for(profile, path):
+    """decode_validate with the decoder that scores the profile."""
+    if scoring_decoder(profile) == "ffmpeg":
+        return decode_validate(path)
+    with tempfile.TemporaryDirectory() as td:
+        return fdk_decode(path, os.path.join(td, "fdk.wav"))
+
+
+def wav_conv_for(profile, input_path, output_path, rate=None, channels=None):
+    """wav_conv with the decoder that scores the profile."""
+    if scoring_decoder(profile) == "ffmpeg":
+        return wav_conv(input_path, output_path, rate=rate, channels=channels)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = os.path.join(td, "fdk.wav")
+        ok, _ = fdk_decode(input_path, tmp)
+        return ok and _wav_conv_ffmpeg(tmp, output_path, rate, channels)
+
 
 def _wav_conv_ffmpeg(input_path, output_path, rate=None, channels=None):
     cmd = ["ffmpeg", "-y", "-i", input_path]
@@ -1250,6 +1424,19 @@ def scenario_rate(cfg):
     return cfg.get("rate") or get_corpus(cfg).get("rate", 48000)
 
 
+def names_xhe(object_type):
+    """Whether a profile name that an encoder printed is xHE-AAC, which some call USAC."""
+    return any(name in str(object_type) for name in ("xHE", "USAC"))
+
+
+def object_type_arg(cmd):
+    """The value of --object-type in a faac command line, None without one."""
+    try:
+        return cmd[cmd.index("--object-type") + 1]
+    except (ValueError, IndexError):
+        return None
+
+
 def scenario_family(name_or_cfg):
     """The rate/channel family a scenario belongs to (e.g. "44k1_stereo").
 
@@ -1260,7 +1447,8 @@ def scenario_family(name_or_cfg):
     cfg = _scenario_cfg(name_or_cfg)
     fam = get_corpus(cfg).get("family")
     if fam:
-        return fam
+        # AUTO's rungs and those that name an object type are different curves.
+        return f"{fam}_xhe" if cfg.get("object_type") else fam
     # Unknown scenario (e.g. a stale result JSON): derive from the name.
     rate, channels, _ = _parse_scenario_name(
         name_or_cfg if isinstance(name_or_cfg, str) else "")
@@ -1304,6 +1492,8 @@ def chart_line_label(name):
 def family_label(family):
     """Human label for a family, taken from whichever corpus declares it."""
     from config import CORPORA
+    if family.endswith("_xhe"):
+        return f"xHE-AAC, {family_label(family.removesuffix('_xhe'))}"
     for c in CORPORA.values():
         if c.get("family") == family:
             # Strip the parenthetical qualifier so "16 kHz Mono Speech
@@ -1373,8 +1563,9 @@ def expand_scenario_list(spec):
 
     With five rate families in the matrix, "run just the 44.1 kHz family" is
     the common iteration command, so a family name ("44k1_stereo") expands to
-    every scenario in it. Anything else is passed through untouched so an
-    unknown name still reaches the caller's own "not found" warning.
+    every scenario in it, and "xhe" to all the xHE-AAC ones. Anything else is
+    passed through untouched so an unknown name still reaches the caller's own
+    "not found" warning.
     """
     from config import SCENARIOS
 
@@ -1386,7 +1577,8 @@ def expand_scenario_list(spec):
         if token in SCENARIOS:
             out.append(token)
             continue
-        members = [n for n in SCENARIOS if scenario_family(n) == token]
+        members = [n for n, cfg in SCENARIOS.items()
+                   if (cfg.get("object_type") if token == "xhe" else scenario_family(n) == token)]
         if members:
             out.extend(sorted(members, key=get_scenario_sort_key))
         else:
