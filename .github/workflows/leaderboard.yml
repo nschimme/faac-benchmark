@@ -37,7 +37,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y fdkaac ffmpeg meson ninja-build cmake
+          sudo apt-get install -y ffmpeg meson ninja-build cmake
 
       - name: Install Python dependencies
         run: |
@@ -63,6 +63,12 @@ jobs:
         run: |
           ./scripts/build_libxaac.sh
 
+      # Ubuntu's libfdk-aac has no HE-AAC.
+      - name: Build FDK Encoder & Decoder
+        run: |
+          ./scripts/build_fdkenc.sh
+          FAAC_SRC=build/faac/src ./scripts/build_fdkdec.sh
+
       - name: Run Codec Leaderboard
         run: |
           # Use --gate for PRs and push to save time/resources.
@@ -73,7 +79,9 @@ jobs:
           fi
 
           # Zimtohrli is installed via requirements.txt and acts as default perceptual engine.
+          # FAAC and FAAD have no xHE-AAC yet, so nobody is ranked by it.
           python3 compare_codecs.py $GATE_FLAG --mode both \
+            --encoders '*:lc,*:he,*:hev2' \
             --faac-bin build/faac/src/build/frontend/faac \
             --faad-bin build/faac/src/build/frontend/faad \
             --output leaderboard_ci.md
