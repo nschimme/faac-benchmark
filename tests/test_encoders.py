@@ -147,7 +147,7 @@ class TestEncoders(unittest.TestCase):
     def test_exhale_is_xhe_aac_however_it_is_found(self):
         from argparse import Namespace
         for args in (Namespace(exhale_bin="/bin/ls"), Namespace()):
-            with patch.object(enc, "probe_encoder_capability", side_effect=lambda e, **_: isinstance(e, enc.ExhaleEncoder)), \
+            with patch.object(enc, "probe_encoder_capability", side_effect=lambda e, *_, **__: isinstance(e, enc.ExhaleEncoder)), \
                  patch.object(enc, "probe_version", return_value=None), \
                  patch.object(enc.shutil, "which", side_effect=lambda n: "/bin/ls" if n == "exhale" else None):
                 rows = [(e.tool_id, e.profile) for e in enc.detect_encoders(args)]
