@@ -333,17 +333,24 @@ Phase 5 output comparisons without changing the default scoring decoder. Other
 workflows do not build or select the pinned FAAD2 automatically.
 
 The candidate's `decoder_diff` block compares both binaries on the same Phase 1
-matrix streams, sorted by path and capped at 200. Missing binaries or a missing
-candidate block skip the `decoder` gate with a reason. A candidate decode failure
-where the baseline succeeds, a frame-count difference, or any PCM difference
-fails. Baseline decode failures are recorded in cases, not counted as candidate
+matrix streams, capped at 200 with an equal share for every profile. Missing
+binaries or a missing candidate block skip the `decoder` gate with a reason. A candidate decode failure
+where the baseline succeeds fails, and so does a change of length or format.
+Up to 60 streams whose samples differ are scored against the original:
+
+| Changed streams | Gate |
+| :--- | :--- |
+| MOS or stereo error worse by more than 0.05 | fails |
+| Could not be scored | fails |
+| No such loss | warns, as "Decoder Output Changed" |
+
+Baseline decode failures are recorded in cases, not counted as candidate
 regressions. The decoder-output section reports exact matches, differences, and
-decode failures; per-stream details appear only in the cases document. Differences
-do not indicate which decoder has better quality.
+decode failures; per-stream details appear only in the cases document.
 
 The FAAC benchmark workflow keeps this cross-version FAAD2-vs-FAAD3 comparison
 informational by excluding the `decoder` gate. The per-rate summaries show exact
-PCM match counts and explain that differences are not a quality verdict. The
+PCM match counts and the scores of changed streams. The
 consolidated report uses `compare_results.py` in summary-only mode to roll up
 the ABR and VBR results. It omits decoder and transient details, which remain
 in the per-rate reports.
@@ -354,8 +361,8 @@ a pull request comment. Its consolidated report invocation should set
 remain available in the per-rate reports uploaded by its benchmark jobs.
 
 `--gates` lists gates permitted to fail the job, exactly as for `haze` and
-`footprint`. Include `decoder` to enforce it. To acknowledge an intentional decoder
-change, explicitly select the other gates and omit `decoder`, for example
+`footprint`. Include `decoder` to enforce it. To acknowledge an intentional loss,
+explicitly select the other gates and omit `decoder`, for example
 `--gates mos,footprint,throughput,bd_rate,haze`. The change remains visible.
 
 To check an existing directory independently (start with an empty JSON object):

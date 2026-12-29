@@ -60,8 +60,40 @@ with wave.open(out, 'wb') as w:
         counts = {}
         for stream in picked:
             counts[stream['profile']] = counts.get(stream['profile'], 0) + 1
-        self.assertEqual(counts, {'HE-AAC v2': 5, 'HE-AAC v1': 47, 'Low Complexity': 48})
+        self.assertEqual(counts, {'HE-AAC v2': 5, 'HE-AAC v1': 48, 'Low Complexity': 47})
         self.assertEqual(picked, decoder.pick_streams(streams[::-1], 100))
+
+    def test_limit_shares_between_profiles(self):
+        streams = [{'path': f'{s}_{i:03}.m4a', 'scenario': f'lc_{s}', 'profile': 'Low Complexity'}
+                   for s in range(20) for i in range(20)]
+        streams += [{'path': f'v2_{i:03}.m4a', 'scenario': 'v2', 'profile': 'HE-AAC v2'} for i in range(80)]
+        picked = decoder.pick_streams(streams, 100)
+        self.assertEqual(sum(s['profile'] == 'HE-AAC v2' for s in picked), 50)
+        self.assertEqual(len({s['scenario'] for s in picked}), 21)
+
+    def changed(self, **case):
+        case = {'file': 'tiny.m4a', 'base_frames': 3, 'cand_frames': 3, **case}
+        return self.gate({'streams': 2, 'unchanged': 1, 'changed': [case], 'failed': []})[1]['status']
+
+    def test_changed_output_fails_only_with_a_loss(self):
+        self.assertEqual(self.changed(mos_base=3.0, mos_cand=3.01), 'warn')
+        self.assertEqual(self.changed(mos_base=3.0, mos_cand=2.9), 'fail')
+        self.assertEqual(self.changed(mos_base=3.0, mos_cand=3.0, stereo_error_base=0.1, stereo_error_cand=0.2), 'fail')
+        self.assertEqual(self.changed(mos_base=3.0, mos_cand=3.0, cand_frames=2), 'fail')
+        self.assertEqual(self.changed(mos_base=3.0, mos_cand=3.0, format_change='1ch -> 2ch'), 'fail')
+        self.assertEqual(self.changed(), 'fail')
+
+    def test_changed_stream_is_scored_against_the_original(self):
+        original = self.root / 'original.wav'
+        original.write_bytes(b'')
+        streams = [dict(self.streams[0], source='original.wav')]
+        with patch.dict(decoder.SCENARIOS, {'test': {'mode': 'audio'}}), \
+             patch.object(decoder, 'corpus_dir', return_value=str(self.root)), \
+             patch.object(decoder, 'score_changed') as score:
+            decoder.compare_streams(self.base, self.binary('cand', [10, 21, 30]), streams)
+        (detail, reference, scenario, wavs), = score.call_args[0][0]
+        self.assertEqual((detail['file'], reference, scenario), ('tiny.m4a', str(original), 'test'))
+        self.assertEqual(sorted(wavs), ['base', 'cand'])
 
     def test_identical_pass(self):
         block = decoder.compare_streams(self.base, self.base, self.streams)
@@ -72,7 +104,7 @@ with wave.open(out, 'wb') as w:
         self.assertEqual(gate['status'], 'pass')
         self.assertFalse(suite['has_regression'])
 
-    def test_single_lsb_fails_naming_stream(self):
+    def test_single_lsb_without_a_score_fails_naming_stream(self):
         block = decoder.compare_streams(self.base, self.binary('cand', [10, 21, 30]), self.streams)
         suite, gate = self.gate(block)
         self.assertTrue(suite['has_regression'])
@@ -220,11 +252,13 @@ with wave.open(out, 'wb') as w:
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn('**Status:** Did not run — exit code 7: decoder crashed', summary.read_text())
 
-    def test_summary_explains_exact_output_without_quality_claim(self):
+    def test_summary_claims_quality_only_with_scores(self):
         block = decoder.compare_streams(self.base, self.binary('cand', [11, 20, 30]), self.streams)
         rendered = decoder.summary(block)
         self.assertIn('Different PCM or format | 1/1', rendered)
-        self.assertIn('neither better nor worse quality', rendered)
+        self.assertNotIn('Quality of', rendered)
+        block['changed'][0].update(mos_base=3.0, mos_cand=2.9)
+        self.assertIn('| MOS | 3.0000 | 2.9000 | 0.1000 |', decoder.summary(block))
         self.assertIn('Compared:', rendered)
 
 

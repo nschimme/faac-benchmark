@@ -7,7 +7,8 @@
  * License as published by the Free Software Foundation; either
  * version 2.1 of the License, or (at your option) any later version.
 
- Exact PCM equality between baseline and candidate faad.
+ Exact PCM equality between baseline and candidate faad. Streams that differ
+ are scored against the original, to tell a fix from a regression.
 """
 import argparse
 from itertools import zip_longest
@@ -19,10 +20,13 @@ import shutil
 import subprocess
 import tempfile
 from codec_bench.wav_pcm import wav_pcm_info
+from config import SCENARIOS
+from utils import WorkerPool, corpus_dir, scenario_channels, start_orphan_watchdog, wav_conv
 
 import numpy as np
 
 MAX_STREAMS = 200
+MAX_SCORED = 60
 
 
 def read_pcm(path):
@@ -39,17 +43,64 @@ def read_pcm(path):
     return pcm, channels, rate
 
 
+def take_turns(groups):
+    return [item for turn in zip_longest(*groups) for item in turn if item is not None]
+
+
 def pick_streams(streams, limit):
-    """Take streams in turn from every scenario and profile, so that the limit
-    drops files of each kind and never a whole kind."""
+    """Give every profile the same share of the limit, and every scenario the
+    same share of its profile, so that a profile of few scenarios is covered."""
     kinds = {}
     for stream in sorted(streams, key=lambda s: str(s['path'])):
-        kinds.setdefault((str(stream.get('scenario')), str(stream.get('profile'))), []).append(stream)
-    turns = zip_longest(*(kinds[kind] for kind in sorted(kinds)))
-    return [stream for turn in turns for stream in turn if stream is not None][:limit]
+        profile = kinds.setdefault(str(stream.get('profile')), {})
+        profile.setdefault(str(stream.get('scenario')), []).append(stream)
+    profiles = [take_turns([scenarios[s] for s in sorted(scenarios)])
+                for _, scenarios in sorted(kinds.items())]
+    return take_turns(profiles)[:limit]
 
 
-def compare_streams(base_bin, cand_bin, streams):
+def score_decodes(reference, scenario, wavs):
+    """MOS and stereo error of each decode against the original."""
+    from phase2_mos import score_wav_pair
+    from phase3_stereo import coherence_error
+    cfg = SCENARIOS[scenario]
+    speech = cfg['mode'] == 'speech'
+    rate, channels = (16000, 1) if speech else (48000, scenario_channels(cfg))
+    scores = {}
+    with tempfile.TemporaryDirectory(prefix='decoder-score-') as tmp:
+        ref = os.path.join(tmp, 'ref.wav')
+        if not wav_conv(reference, ref, rate, channels):
+            return {}
+        for side, wav in wavs.items():
+            deg = os.path.join(tmp, side + '.wav')
+            if not wav_conv(wav, deg, rate, channels):
+                return {}
+            mos, _ = score_wav_pair(ref, deg, cfg['mode'])
+            if mos is None:
+                return {}
+            scores['mos_' + side] = mos
+            if channels > 1:
+                error = coherence_error(ref, deg)
+                if error is not None:
+                    scores['stereo_error_' + side] = error
+    return scores
+
+
+def score_changed(jobs):
+    """Add the scores to the details they belong to. A stream that cannot be
+    scored gets none, which fails the gate."""
+    if not jobs:
+        return
+    with WorkerPool(max_workers=os.cpu_count() or 1, initializer=start_orphan_watchdog) as pool:
+        futures = [(detail, pool.submit(score_decodes, *args)) for detail, *args in jobs]
+        for detail, future in futures:
+            try:
+                detail.update(future.result())
+            except Exception as exc:
+                print(f"Warning: could not score {detail['file']}: {exc}")
+
+
+def compare_streams(base_bin, cand_bin, streams, external_data_dir=None):
     for side, binary in (('baseline', base_bin), ('candidate', cand_bin)):
         if not binary or not shutil.which(str(binary)):
             return {'skipped': f'{side} faad binary missing: {binary or "not supplied"}'}
@@ -60,12 +111,14 @@ def compare_streams(base_bin, cand_bin, streams):
              'streams': 0, 'unchanged': 0, 'changed': [], 'failed': []}
     # Sort and cap deterministically; never select stale files outside the matrix.
     streams = pick_streams(streams, MAX_STREAMS)
+    jobs = []
     with tempfile.TemporaryDirectory(prefix='decoder-diff-') as tmp:
         for i, stream in enumerate(streams):
+            wavs = {side: str(Path(tmp) / f'{i}-{side}.wav') for side in ('base', 'cand')}
             block['streams'] += 1
             decoded = {}
             for side, binary in (('base', base_bin), ('cand', cand_bin)):
-                out = Path(tmp) / f'{i}-{side}.wav'  # does not exist before faad runs
+                out = wavs[side]  # does not exist before faad runs
                 try:
                     proc = subprocess.run([str(binary), '-o', str(out), str(stream['path'])],
                                           capture_output=True, text=True, timeout=120)
@@ -80,6 +133,8 @@ def compare_streams(base_bin, cand_bin, streams):
             c, cc, cr = decoded['cand']
             if bc == cc and br == cr and np.array_equal(b, c):
                 block['unchanged'] += 1
+                for wav in wavs.values():
+                    os.remove(wav)
                 continue
             n = min(len(b), len(c))
             delta = c[:n] - b[:n]
@@ -100,12 +155,22 @@ def compare_streams(base_bin, cand_bin, streams):
             if bc != cc or br != cr:
                 detail['format_change'] = f'{bc}ch/{br}Hz -> {cc}ch/{cr}Hz'
             block['changed'].append(detail)
+            cfg = SCENARIOS.get(stream.get('scenario'))
+            reference = cfg and stream.get('source') and os.path.join(
+                corpus_dir(cfg, external_data_dir), stream['source'])
+            if reference and os.path.exists(reference) and len(jobs) < MAX_SCORED:
+                jobs.append((detail, reference, stream['scenario'], wavs))
+            else:
+                for wav in wavs.values():
+                    os.remove(wav)
+        score_changed(jobs)
     return block
 
 
 def matrix_streams(data, directory):
     return [{'path': Path(directory) / clip['aac'], 'file': clip['aac'],
-             'scenario': clip.get('scenario'), 'profile': clip.get('object_type')}
+             'scenario': clip.get('scenario'), 'profile': clip.get('object_type'),
+             'source': clip.get('filename')}
             for clip in data.get('matrix', {}).values()
             if clip.get('aac', '').endswith('.m4a')]
 
@@ -128,7 +193,7 @@ def summary(block):
     lines = [
         "### Decoder Output Comparison",
         "",
-        "_This checks exact PCM equality. Different output means neither better nor worse quality; it only means the decoders produced different samples. See per-stream cases for details._",
+        "_This checks exact PCM equality. Streams that differ are scored against the original, up to a limit. See per-stream cases for details._",
         "",
     ]
     if block is not None and 'error' in block:
@@ -155,6 +220,17 @@ def summary(block):
         f"| Different PCM or format | {changed}/{streams} |",
         f"| Decode failed on either side | {failed} |",
     ])
+    scored = [x for x in block['changed'] if 'mos_cand' in x]
+    if scored:
+        lines.extend(["", f"**Quality of {len(scored)} changed stream(s) against the original:**", "",
+                      "| Measure | Baseline | Candidate | Largest loss |",
+                      "| :--- | ---: | ---: | ---: |"])
+        for name, key, sign in (('MOS', 'mos', 1), ('Stereo error (lower is better)', 'stereo_error', -1)):
+            pairs = [(x[key + '_base'], x[key + '_cand']) for x in scored if key + '_cand' in x and key + '_base' in x]
+            if pairs:
+                base, cand = (sum(side) / len(pairs) for side in zip(*pairs))
+                loss = max(0, max(sign * (b - c) for b, c in pairs))
+                lines.append(f"| {name} | {base:.4f} | {cand:.4f} | {loss:.4f} |")
     return "\n".join(lines)
 
 
@@ -164,6 +240,7 @@ def main():
     parser.add_argument('streams_dir', help='Phase 1 output directory, or standalone stream directory')
     parser.add_argument('--decoder-ref-bin')
     parser.add_argument('--decoder-bin')
+    parser.add_argument('--external-data-dir', help='Corpora with the originals (default: data/external)')
     parser.add_argument('--all-streams', action='store_true', help='Use directory .m4a files instead of the result matrix')
     args = parser.parse_args()
     with open(args.results_json) as f:
@@ -182,7 +259,7 @@ def main():
             streams.append({'path': path, 'file': str(path.relative_to(args.streams_dir)), 'profile': profile})
     else:
         streams = matrix_streams(data, args.streams_dir)
-    block = compare_streams(args.decoder_ref_bin, args.decoder_bin, streams)
+    block = compare_streams(args.decoder_ref_bin, args.decoder_bin, streams, args.external_data_dir)
     store_block(args.results_json, block)
     print(summary(block))
 
