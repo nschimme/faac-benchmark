@@ -10,6 +10,7 @@
  Exact PCM equality between baseline and candidate faad.
 """
 import argparse
+from itertools import zip_longest
 import json
 import math
 import os
@@ -20,6 +21,8 @@ import tempfile
 from codec_bench.wav_pcm import wav_pcm_info
 
 import numpy as np
+
+MAX_STREAMS = 200
 
 
 def read_pcm(path):
@@ -36,6 +39,16 @@ def read_pcm(path):
     return pcm, channels, rate
 
 
+def pick_streams(streams, limit):
+    """Take streams in turn from every scenario and profile, so that the limit
+    drops files of each kind and never a whole kind."""
+    kinds = {}
+    for stream in sorted(streams, key=lambda s: str(s['path'])):
+        kinds.setdefault((str(stream.get('scenario')), str(stream.get('profile'))), []).append(stream)
+    turns = zip_longest(*(kinds[kind] for kind in sorted(kinds)))
+    return [stream for turn in turns for stream in turn if stream is not None][:limit]
+
+
 def compare_streams(base_bin, cand_bin, streams):
     for side, binary in (('baseline', base_bin), ('candidate', cand_bin)):
         if not binary or not shutil.which(str(binary)):
@@ -46,7 +59,7 @@ def compare_streams(base_bin, cand_bin, streams):
              'candidate_decoder': Path(str(cand_bin)).name,
              'streams': 0, 'unchanged': 0, 'changed': [], 'failed': []}
     # Sort and cap deterministically; never select stale files outside the matrix.
-    streams = sorted(streams, key=lambda s: str(s['path']))[:200]
+    streams = pick_streams(streams, MAX_STREAMS)
     with tempfile.TemporaryDirectory(prefix='decoder-diff-') as tmp:
         for i, stream in enumerate(streams):
             block['streams'] += 1

@@ -50,6 +50,19 @@ with wave.open(out, 'wb') as w:
             compare_results.check_decoder(suite, {}, {'decoder_diff': block})
         return suite, suite['gates'][0]
 
+    def test_limit_keeps_every_scenario_and_profile(self):
+        streams = [{'path': f'{scenario}_{i:03}.m4a', 'scenario': scenario, 'profile': profile}
+                   for scenario, profile, count in (('16k_mono_20k', 'Low Complexity', 300),
+                                                    ('48k_stereo_16k', 'HE-AAC v2', 5),
+                                                    ('48k_stereo_64k', 'HE-AAC v1', 60))
+                   for i in range(count)]
+        picked = decoder.pick_streams(streams, 100)
+        counts = {}
+        for stream in picked:
+            counts[stream['profile']] = counts.get(stream['profile'], 0) + 1
+        self.assertEqual(counts, {'HE-AAC v2': 5, 'HE-AAC v1': 47, 'Low Complexity': 48})
+        self.assertEqual(picked, decoder.pick_streams(streams[::-1], 100))
+
     def test_identical_pass(self):
         block = decoder.compare_streams(self.base, self.base, self.streams)
         self.assertEqual(block, {'reference_decoder': Path(self.base).name,
