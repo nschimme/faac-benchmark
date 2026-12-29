@@ -124,6 +124,8 @@ static bool read_wav(const char *path, wav_data *wav) {
             wav->channels = fmt[2] | (fmt[3] << 8);
             wav->rate = fmt[4] | (fmt[5] << 8) | (fmt[6] << 16) | ((uint32_t)fmt[7] << 24);
             bits = fmt[14] | (fmt[15] << 8);
+            /* The header of multichannel files is longer. */
+            fseek(f, ((sz + 1) & ~1) - 16, SEEK_CUR);
         } else if (!memcmp(id, "data", 4)) {
             data_bytes = sz;
             data_off = ftell(f);
