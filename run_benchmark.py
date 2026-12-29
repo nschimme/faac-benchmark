@@ -258,7 +258,8 @@ def main():
                     [sys.executable, os.path.join(script_dir, "phase5_decoder_diff.py"),
                      run["output"], os.path.join(script_dir, "output"),
                      "--decoder-ref-bin", args.decoder_ref_bin,
-                     "--decoder-bin", args.decoder_bin],
+                     "--decoder-bin", args.decoder_bin,
+                     "--external-data-dir", external_data_dir],
                     check=True, stderr=subprocess.PIPE, text=True)
             except Exception as exc:
                 code = getattr(exc, "returncode", None)

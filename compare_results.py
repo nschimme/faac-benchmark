@@ -398,6 +398,9 @@ def check_footprint(suite_results, base, cand):
 # just the point estimate, is what stops a noisy runner failing a clean PR.
 TP_FAIL_RATIO = 1.05
 TP_WARN_RATIO = 1.02
+
+# Loss of a changed decode that fails the decoder gate, in MOS and in stereo error.
+DECODER_LOSS = 0.05
 TP_BOOTSTRAP_N = 2000
 
 
@@ -473,6 +476,7 @@ def check_throughput(suite_results, base, cand):
     detail = (f"{metric_label} x{point:.3f} (95% CI {lo:.3f}-{hi:.3f}) "
               f"over {n} signal(s)")
     suite_results["tp_ratio"] = point
+    suite_results["tp_counted"] = tp_metric == "cachegrind"
 
     # The CI must clear the line entirely, so an ambiguous result warns rather
     # than fails.
@@ -643,8 +647,18 @@ def check_gapless(suite_results, base, cand):
              detail + ("; " + "; ".join(problems) if problems else ", all exact"))
 
 
+def decoder_lost_quality(case):
+    """Whether a changed stream lost audio, MOS or stereo image."""
+    if case.get("format_change") or case.get("base_frames") != case.get("cand_frames"):
+        return True
+    return (case.get("mos_base", 0) - case.get("mos_cand", 0) > DECODER_LOSS or
+            case.get("stereo_error_cand", 0) - case.get("stereo_error_base", 0) > DECODER_LOSS)
+
+
 def check_decoder(suite_results, base, cand):
-    """Exact output gate; the candidate block already compares both binaries."""
+    """Fail when the candidate faad decodes worse than the baseline. Output that
+    changed without a loss warns, as MOS does not hear every fault."""
+    from phase5_decoder_diff import MAX_SCORED
     block = cand.get("decoder_diff")
     if block is not None and "error" in block:
         add_gate(suite_results, "decoder", "fail", f"decoder diff did not run: {block['error']}")
@@ -660,14 +674,21 @@ def check_decoder(suite_results, base, cand):
             add_gate(suite_results, "decoder", "skip", "no candidate decoder_diff block; baseline faad unavailable or phase not run")
         return
     base_failed = {x["file"] for x in block["failed"] if x["side"] == "base"}
-    regressions = [x["file"] for x in block["failed"]
-                   if x["side"] == "cand" and x["file"] not in base_failed]
-    regressions.extend(x["file"] for x in block["changed"])
-    from phase5_decoder_diff import summary
-    detail = summary(block)
+    regressions = {x["file"] for x in block["failed"]
+                   if x["side"] == "cand" and x["file"] not in base_failed}
+    changed = block["changed"]
+    scored = [x for x in changed if "mos_base" in x and "mos_cand" in x]
+    regressions.update(x["file"] for x in changed if decoder_lost_quality(x))
+    if len(scored) < min(len(changed), MAX_SCORED):
+        regressions.update(x["file"] for x in changed if x not in scored)
+    detail = f"{block['unchanged']} of {block['streams']} streams identical"
+    if changed:
+        detail += f", {len(changed)} changed, {len(scored)} of them scored"
     if regressions:
-        detail += "; " + ", ".join(sorted(set(regressions)))
-    add_gate(suite_results, "decoder", "fail" if regressions else "pass", detail)
+        detail += "; worse or not comparable: " + ", ".join(sorted(regressions)[:3])
+        if len(regressions) > 3:
+            detail += f" and {len(regressions) - 3} more"
+    add_gate(suite_results, "decoder", "fail" if regressions else "warn" if changed else "pass", detail)
     suite_results["decoder_diff"] = block
 
 
@@ -1232,7 +1253,8 @@ def aggregate_suite_metrics(items):
             worst_bitrate_err = data["worst_bitrate_err"]
 
         for sc_name, sc_data in data["scenario_stats"].items():
-            if sc_data["tp_sum_base"] > 0:
+            # Timings of a scenario are noise where instructions were counted.
+            if sc_data["tp_sum_base"] > 0 and not data.get("tp_counted"):
                 delta = (1 - sc_data["tp_sum_cand"] /
                          sc_data["tp_sum_base"]) * 100
                 scenario_tp_deltas.append((f"{name} / {sc_name}", delta))
@@ -1659,13 +1681,17 @@ def main():
     failed_gates = sorted({g["name"] for d in all_suite_data.values()
                            for g in d.get("gates", []) if g["status"] == "fail"})
 
-    has_failed_or_warned = overall_regression or worst_tp_delta < -5.0 or (overall_missing and ENABLED_GATES is None)
+    warned_gates = {g["name"] for d in all_suite_data.values()
+                    for g in d.get("gates", []) if g["status"] == "warn"}
+    slower = worst_tp_delta < -5.0 or "throughput" in warned_gates
+
+    has_failed_or_warned = overall_regression or slower or (overall_missing and ENABLED_GATES is None)
 
     summary_lines = []
     if overall_regression:
         what = ", ".join(g.capitalize() for g in failed_gates) or "Quality"
         summary_lines.append(f"## ❌ {what} Regression Detected")
-    elif worst_tp_delta < -5.0:
+    elif slower:
         summary_lines.append("## ⚠️ Performance Regression Detected")
     elif overall_missing and ENABLED_GATES is None:
         summary_lines.append("## ❌ Incomplete/Missing Data Detected")
@@ -1674,6 +1700,8 @@ def main():
         # exits 0, so the headline must not read like a failure.
         summary_lines.append(
             f"## ✅ Gates Passed ({', '.join(sorted(ENABLED_GATES))})")
+    elif "decoder" in warned_gates:
+        summary_lines.append("## ⚠️ Decoder Output Changed, No Loss Measured")
     elif bit_exact_percent == 100.0:
         summary_lines.append("## ✅ Refactor Verified (Bit-Identical)")
     elif total_new_wins > 0 or total_significant_wins > 0 or (total_mos_count > 0 and (total_mos_delta / total_mos_count) > 0.01) or avg_tp_reduction > 5:
@@ -1950,8 +1978,6 @@ def main():
                     for g in data["gates"]:
                         if not gate_is_reported(g):
                             continue
-                        if g["name"] == "decoder":
-                            continue  # one summary line; stream details belong only in cases
                         if g["name"] == "footprint":
                             fp_key = f"{g['status']}:{g['detail']}"
                             if fp_key in seen_footprint_details and len(all_suite_data) > 1:
