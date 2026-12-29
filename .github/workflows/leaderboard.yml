@@ -37,7 +37,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y faac fdkaac ffmpeg meson ninja-build cmake
+          sudo apt-get install -y fdkaac ffmpeg meson ninja-build cmake
 
       - name: Install Python dependencies
         run: |
@@ -46,6 +46,14 @@ jobs:
       - name: Setup Datasets
         run: |
           python3 setup_datasets.py
+
+      # Ubuntu's faac is years old, and it has no faad.
+      - name: Build FAAC and FAAD
+        run: |
+          git clone --depth 1 https://github.com/FreewareAdvancedAudio/faac.git build/faac/src
+          meson setup build/faac/src/build build/faac/src --buildtype=release \
+            -Dfrontend-static=true -Dencoder-ps=true
+          ninja -C build/faac/src/build
 
       - name: Build Helix AAC Decoder
         run: |
@@ -65,7 +73,10 @@ jobs:
           fi
 
           # Zimtohrli is installed via requirements.txt and acts as default perceptual engine.
-          python3 compare_codecs.py $GATE_FLAG --mode both --output leaderboard_ci.md
+          python3 compare_codecs.py $GATE_FLAG --mode both \
+            --faac-bin build/faac/src/build/frontend/faac \
+            --faad-bin build/faac/src/build/frontend/faad \
+            --output leaderboard_ci.md
 
       - name: Upload Leaderboard Artifact
         uses: actions/upload-artifact@v7
