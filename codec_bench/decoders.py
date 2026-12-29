@@ -184,7 +184,7 @@ class IttiamAACDecoder(Decoder):
 
 
 class FDKDecoder(Decoder):
-    """Wraps scripts/fdkdec (Homebrew libfdk-aac): decodes MP4/M4A via
+    """Wraps scripts/fdkdec (AOSP's FDK decoder): decodes MP4/M4A via
     TT_MP4_RAW + FAAC's mp4read.c for gapless trim, or raw ADTS via
     TT_MP4_ADTS. fdkdec writes the gapless-trimmed decode straight to
     output_path, so no wrapper is needed. (Older builds also wrote an
@@ -351,7 +351,8 @@ def get_decoder_instance(decoder_type="ffmpeg", binary_path=None, lib_override=N
                         pass
         ver = version
         if not ver and f_bin and os.path.exists(f_bin):
-            ver = probe_version(f_bin, ["-v", "--version"], [r"libfdk-aac\s+(\d+\.\d+(?:\.\d+)*)"])
+            # Builds against the system's library name its version instead.
+            ver = probe_version(f_bin, ["-v", "--version"], [r"(AOSP \d{4}-\d{2})", r"libfdk-aac\s+(\d+\.\d+(?:\.\d+)*)"])
         display_name = f"FDK AAC {ver}" if ver else "FDK AAC"
         return FDKDecoder(display_name, f_bin, "fdk_aac_dec")
 

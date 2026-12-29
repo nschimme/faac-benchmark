@@ -3,9 +3,11 @@
  * (trimmed by container priming, padding, and decoder outputDelay; ADTS has no
  * container gapless metadata) and prints fdk's reported outputDelay. With a
  * trailing --raw it also writes <out>_raw.wav (untrimmed decoder output) for
- * debugging; that is off by default so a timed decode does the same single WAV
- * write as every other decoder. Also supports `fdkdec -v` / `--version` to
- * print the linked libfdk-aac version for tool auto-detection. */
+ * debugging. --drc sets the MPEG-D effect (-1 off, 0 none, 1 night, 2 noisy,
+ * 3 limited, 4 low level, 5 dialog, 6 general), target loudness in LUFS (0 =
+ * no normalization), and cut and boost (0..127). --raw is off by default so a
+ * timed decode does the same single WAV write as every other decoder. Also supports `fdkdec -v` / `--version` to
+ * print the date of its FDK sources for tool auto-detection. */
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 #include <stdio.h>
@@ -52,20 +54,17 @@ static bool looks_like_adts(const uint8_t *buf, size_t len) {
 
 int main(int argc, char **argv) {
     if (argc >= 2 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version"))) {
-        LIB_INFO info[FDK_MODULE_LAST];
-        memset(info, 0, sizeof(info));
-        HANDLE_AACDECODER d = aacDecoder_Open(TT_MP4_ADTS, 1);
-        aacDecoder_GetLibInfo(info);
-        for (int i = 0; i < FDK_MODULE_LAST; i++) {
-            if (info[i].module_id == FDK_AACDEC)
-                printf("fdkdec (libfdk-aac %d.%d.%d)\n",
-                       (info[i].version >> 16) & 0xFF, (info[i].version >> 8) & 0xFF, info[i].version & 0xFF);
-        }
-        aacDecoder_Close(d);
+        printf("fdkdec (FDK AAC, AOSP %s)\n", FDK_AOSP_DATE);
         return 0;
     }
-    if (argc < 3) { fprintf(stderr, "usage: fdkdec in.m4a|in.aac out.wav [--raw]\n"); return 2; }
-    bool write_raw = argc >= 4 && !strcmp(argv[3], "--raw");
+    if (argc < 3) { fprintf(stderr, "usage: fdkdec in.m4a|in.aac out.wav [--raw] [--drc=effect,target,cut,boost]\n"); return 2; }
+    bool write_raw = false;
+    int effect = -1, target = 0, cut = 127, boost = 127;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "--raw")) write_raw = true;
+        else if (sscanf(argv[i], "--drc=%d,%d,%d,%d", &effect, &target, &cut, &boost) >= 2) continue;
+        else { fprintf(stderr, "unknown argument: %s\n", argv[i]); return 2; }
+    }
     FILE *in = fopen(argv[1], "rb");
     if (!in) return 1;
     if (fseeko(in, 0, SEEK_END) != 0) { fclose(in); return 1; }
@@ -142,6 +141,15 @@ int main(int argc, char **argv) {
     /* libfdk downmixes streams above 6 channels to 6 unless told otherwise;
        0 keeps the coded channel count so 7.1 is scored as 7.1. */
     aacDecoder_SetParam(dec, AAC_PCM_MAX_OUTPUT_CHANNELS, 0);
+    /* By default the decoder plays streams that state their loudness at -24 LUFS,
+     * which costs their encoder over 0.1 MOS. */
+    if (aacDecoder_SetParam(dec, AAC_UNIDRC_SET_EFFECT, effect) != AAC_DEC_OK ||
+        aacDecoder_SetParam(dec, AAC_DRC_REFERENCE_LEVEL, target ? -4 * target : -1) != AAC_DEC_OK ||
+        aacDecoder_SetParam(dec, AAC_DRC_ATTENUATION_FACTOR, cut) != AAC_DEC_OK ||
+        aacDecoder_SetParam(dec, AAC_DRC_BOOST_FACTOR, boost) != AAC_DEC_OK) {
+        fprintf(stderr, "DRC setting refused\n");
+        return 2;
+    }
 
     size_t cap = 1 << 20, n = 0;   /* interleaved samples */
     int16_t *pcm = malloc(cap * sizeof(int16_t));
@@ -240,7 +248,9 @@ int main(int argc, char **argv) {
     }
 
     uint32_t ch = si->numChannels, sr = si->sampleRate, frames = (uint32_t)(n / ch);
-    uint32_t scale = core_rate ? sr / core_rate : 1;
+    uint32_t scale = (is_mp4 && track.timescale && sr >= track.timescale && (sr % track.timescale) == 0)
+                   ? (sr / track.timescale)
+                   : (core_rate ? sr / core_rate : 1);
     char path[1024];
     const char *out_path = argv[2];
     size_t out_len = strlen(out_path);

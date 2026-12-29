@@ -17,7 +17,7 @@
 
 int main(int argc, char **argv)
 {
-    if (argc < 4 || argc > 5) {
+    if (argc < 4 || argc > 7) {
         fprintf(stderr, "usage: %s in.aac|in.m4a out.f32 drc_mode(0..2) [target(0..3)]\n", argv[0]);
         return 2;
     }
@@ -77,7 +77,17 @@ int main(int argc, char **argv)
         ExtAudioFileDispose(file);
         return 1;
     }
-    if (argc == 5) {
+    if (argc == 7) {
+        /* MPEG-D: compression profile (0 none, 1 night, 2 noisy, 3 limited, 6 general) and target in LKFS */
+        UInt32 profile = (UInt32)atoi(argv[5]);
+        Float32 level = (Float32)atof(argv[6]);
+        status = AudioConverterSetProperty(converter, kAudioCodecPropertyAdjustCompressionProfile, sizeof(profile), &profile);
+        fprintf(stderr, "profile %u: %d\n", (unsigned)profile, (int)status);
+        if (level != 0.0f) {
+            status = AudioConverterSetProperty(converter, kAudioCodecPropertyProgramTargetLevel, sizeof(level), &level);
+            fprintf(stderr, "target %.2f: %d\n", level, (int)status);
+        }
+    } else if (argc == 5) {
         UInt32 target = (UInt32)atoi(argv[4]);
         status = AudioConverterSetProperty(converter, kAudioCodecPropertyProgramTargetLevelConstant,
                                            sizeof(target), &target);

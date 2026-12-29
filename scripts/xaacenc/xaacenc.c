@@ -83,6 +83,198 @@ static uint32_t get_sr_index(uint32_t sr) {
     return 4; /* default 44100 */
 }
 
+/* The libxaac testbench writes a text summary to pf_meta for USAC/ES output
+ * (ixheaace_testbench.c): the UsacConfig length, the media timescale and one
+ * -ia_mp4_stsz_size line per frame. Returns false when a required key is
+ * missing or malformed. */
+typedef struct {
+    uint32_t dec_info_init;
+    uint32_t stsz_entries;
+    uint32_t media_time_scale;
+    uint32_t play_time_samples;
+    uint32_t *sizes;
+} usac_meta;
+
+static bool parse_usac_meta(const char *path, usac_meta *m) {
+    memset(m, 0, sizeof(*m));
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char line[256];
+    uint32_t cap = 0;
+    bool ok = true;
+    while (fgets(line, sizeof(line), f)) {
+        uint32_t val;
+        if (sscanf(line, "-dec_info_init:%u", &val) == 1) {
+            m->dec_info_init = val;
+        } else if (sscanf(line, "-ia_mp4_stsz_entries:%u", &val) == 1) {
+            m->stsz_entries = val;
+        } else if (sscanf(line, "-media_time_scale:%u", &val) == 1) {
+            m->media_time_scale = val;
+        } else if (sscanf(line, "-playTimeInSamples:%u", &val) == 1) {
+            m->play_time_samples = val;
+        } else if (sscanf(line, "-ia_mp4_stsz_size:%u", &val) == 1) {
+            if (m->stsz_entries && cap < m->stsz_entries) {
+                if (cap == 0) {
+                    m->sizes = malloc(m->stsz_entries * sizeof(*m->sizes));
+                    if (!m->sizes) { ok = false; break; }
+                }
+                m->sizes[cap++] = val;
+            }
+        }
+    }
+    fclose(f);
+    return ok && m->dec_info_init && m->media_time_scale && cap == m->stsz_entries && cap > 0;
+}
+
+/* USAC access units carry no framing bytes, so the muxer cannot find them in
+ * the bitstream; the testbench meta file lists every frame size in order.
+ * The first dec_info_init bytes of the bitstream are the UsacConfig, which is
+ * the decoder config faam wants (the same way faac's own USAC m4a carries it).
+ * Each frame covers 1024 samples at the core rate libxaac reported as the
+ * media timescale. */
+static int mux_usac_m4a(const char *out_m4a, const char *tmp_adts, const char *tmp_meta,
+                        uint16_t num_channels, uint32_t sample_rate, uint64_t total_pcm_samples) {
+    usac_meta meta;
+    if (!parse_usac_meta(tmp_meta, &meta)) {
+        fprintf(stderr, "libxaac USAC meta file missing or incomplete\n");
+        unlink(tmp_adts);
+        unlink(tmp_meta);
+        return 1;
+    }
+
+    FILE *fbs = fopen(tmp_adts, "rb");
+    if (!fbs) {
+        perror("Failed to open USAC bitstream");
+        unlink(tmp_meta);
+        return 1;
+    }
+    uint8_t *config = malloc(meta.dec_info_init);
+    if (!config || fread(config, 1, meta.dec_info_init, fbs) != meta.dec_info_init) {
+        fprintf(stderr, "Failed to read UsacConfig from bitstream\n");
+        free(config);
+        fclose(fbs);
+        unlink(tmp_adts);
+        unlink(tmp_meta);
+        return 1;
+    }
+
+    FILE *fm4a = fopen(out_m4a, "w+b");
+    if (!fm4a) {
+        perror("Failed to open output M4A file");
+        fclose(fbs);
+        free(config);
+        unlink(tmp_adts);
+        unlink(tmp_meta);
+        return 1;
+    }
+    faam_io io = make_file_io(fm4a);
+
+    /* eSBR runs the core at half the input rate; the container counts samples
+     * at the core rate the meta reported. */
+    uint32_t unit = meta.media_time_scale ? sample_rate / meta.media_time_scale : 1;
+    /* Priming in core-rate samples, measured with tone-onset probes decoded by
+     * FDK: with eSBR (input above 24 kHz, core at half rate) the first source
+     * sample lands at full-rate sample 70, i.e. 35 core samples, at 32/44.1/48
+     * kHz mono and stereo alike; plain USAC has no measurable priming. */
+    uint32_t encoder_delay = sample_rate > 24000 ? 35 : 0;
+
+    faam_gapless_info gapless;
+    memset(&gapless, 0, sizeof(gapless));
+    gapless.struct_size = sizeof(gapless);
+    gapless.encoder_delay = encoder_delay;
+    gapless.total_samples = (uint32_t)(total_pcm_samples / unit);
+    gapless.end_padding = 0;
+
+    faam_track_config track;
+    faam_track_config_init(&track, sizeof(track));
+    track.codec_id = FAAM_CODEC_AAC;
+    track.track_type = FAAM_TRACK_AUDIO;
+    track.timescale = meta.media_time_scale;
+    track.sample_rate = meta.media_time_scale;
+    track.channels = num_channels;
+    track.codec_data = config;
+    track.codec_data_len = meta.dec_info_init;
+    track.gapless = &gapless;
+
+    faam_muxer_config mux_cfg;
+    faam_muxer_config_init(&mux_cfg, sizeof(mux_cfg));
+    mux_cfg.flags = FAAM_MUXER_FASTSTART;
+    mux_cfg.num_tracks = 1;
+    mux_cfg.tracks = &track;
+    mux_cfg.gapless = &gapless;
+
+    faam_muxer *muxer = NULL;
+    faam_status st = faam_muxer_open(&mux_cfg, &io, &muxer);
+    if (st != FAAM_OK) {
+        fprintf(stderr, "libfaam faam_muxer_open failed: %s\n", faam_strerror(st));
+        fclose(fbs);
+        fclose(fm4a);
+        free(config);
+        free(meta.sizes);
+        unlink(tmp_adts);
+        unlink(tmp_meta);
+        return 1;
+    }
+
+    uint32_t track_id = 0;
+    faam_muxer_get_track_id(muxer, 0, &track_id);
+
+    uint32_t fbuf_cap = 65536;
+    uint8_t *fbuf = malloc(fbuf_cap);
+    uint32_t frames_written = 0;
+    for (uint32_t i = 0; i < meta.stsz_entries; i++) {
+        uint32_t sz = meta.sizes[i];
+        if (sz > fbuf_cap) {
+            uint8_t *larger = realloc(fbuf, sz);
+            if (!larger) {
+                fprintf(stderr, "Out of memory reading USAC frame %u\n", i);
+                break;
+            }
+            fbuf = larger;
+            fbuf_cap = sz;
+        }
+        if (fread(fbuf, 1, sz, fbs) != sz) {
+            fprintf(stderr, "Truncated USAC bitstream at frame %u\n", i);
+            break;
+        }
+        st = faam_muxer_write_frame(muxer, track_id, fbuf, sz, 1024, 0, FAAM_FRAME_KEYFRAME);
+        if (st != FAAM_OK) {
+            fprintf(stderr, "faam_muxer_write_frame error: %s\n", faam_strerror(st));
+            break;
+        }
+        frames_written++;
+    }
+    free(fbuf);
+    free(config);
+    free(meta.sizes);
+    fclose(fbs);
+    unlink(tmp_adts);
+    unlink(tmp_meta);
+
+    if (total_pcm_samples > 0 && frames_written > 0) {
+        uint64_t total_decoded_samples = (uint64_t)frames_written * 1024;
+        if (total_decoded_samples > total_pcm_samples / unit + encoder_delay) {
+            gapless.end_padding = (uint32_t)(total_decoded_samples - (total_pcm_samples / unit + encoder_delay));
+            faam_muxer_update_params params;
+            memset(&params, 0, sizeof(params));
+            params.struct_size = sizeof(params);
+            params.flags = FAAM_UPDATE_GAPLESS;
+            params.track_id = track_id;
+            params.gapless = &gapless;
+            faam_muxer_update(muxer, &params);
+        }
+    }
+
+    st = faam_muxer_finalize(muxer);
+    if (st != FAAM_OK) {
+        fprintf(stderr, "faam_muxer_finalize error: %s\n", faam_strerror(st));
+    }
+    faam_muxer_close(&muxer);
+    fclose(fm4a);
+
+    return (st == FAAM_OK && frames_written == meta.stsz_entries) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     const char *in_wav = NULL;
     const char *out_m4a = NULL;
@@ -111,6 +303,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Usage: %s -ifile:<in.wav> -ofile:<out.m4a> [libxaac args]\n", argv[0]);
         return 1;
     }
+
+    if (aot == 42) is_usac = true;
 
     /* Check if target output is .m4a or raw .aac */
     bool output_is_m4a = true;
@@ -160,10 +354,13 @@ int main(int argc, char **argv) {
 
     /* Destination bitstream file */
     char tmp_adts[1024];
+    char tmp_meta[1024];
     if (output_is_m4a) {
         snprintf(tmp_adts, sizeof(tmp_adts), "%s.tmp.%d.adts", out_m4a, (int)getpid());
+        snprintf(tmp_meta, sizeof(tmp_meta), "%s.tmp.%d.meta", out_m4a, (int)getpid());
     } else {
         snprintf(tmp_adts, sizeof(tmp_adts), "%s", out_m4a);
+        tmp_meta[0] = '\0';
     }
 
     /* Build argument list for libxaac encoder */
@@ -235,6 +432,17 @@ int main(int argc, char **argv) {
         free(enc_buf);
         return 1;
     }
+    if (is_usac && output_is_m4a) {
+        ctx.pf_meta = fopen(tmp_meta, "w");
+        if (!ctx.pf_meta) {
+            perror("Failed to open libxaac meta file");
+            fclose(ctx.pf_inp);
+            fclose(ctx.pf_out);
+            free(enc_buf);
+            unlink(tmp_adts);
+            return 1;
+        }
+    }
 
     IA_ERRORCODE err = ia_enhaacplus_enc_main_process(&ctx, cidx, (pWORD8 *)core_argv);
     if (ctx.pf_inp) fclose(ctx.pf_inp);
@@ -248,11 +456,16 @@ int main(int argc, char **argv) {
     if (err != IA_NO_ERROR) {
         fprintf(stderr, "libxaac encoding error: %d\n", (int)err);
         unlink(tmp_adts);
+        unlink(tmp_meta);
         return 1;
     }
 
     if (!output_is_m4a) {
         return 0;
+    }
+
+    if (is_usac) {
+        return mux_usac_m4a(out_m4a, tmp_adts, tmp_meta, num_channels, sample_rate, total_pcm_samples);
     }
 
     /* Mux ADTS stream to M4A using libfaam directly */

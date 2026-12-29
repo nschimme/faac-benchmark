@@ -414,6 +414,22 @@ python3 scripts/corrupt_decode_check.py --decoder bin/helix-aac-dec \
     [--seeds 40] [--timeout 20] in1.aac in2.aac ...
 ```
 
+## Codec builds
+
+`compare_codecs.py` runs other codecs through small wrappers in `bin/`:
+
+| Script | Builds | From |
+|---|---|---|
+| `build_fdkdec.sh` | `fdkdec`: FDK decoder, all profiles | AOSP `external/aac`, pinned commit |
+| `build_fdkenc.sh` | `fdkenc`: FDK encoder, AAC-LC to xHE-AAC | the same checkout |
+| `build_libxaac.sh` | `xaacenc`, `xaacdec`: Ittiam, up to xHE-AAC | `libxaac` |
+| `build_helix_aac.sh` | `helix-aac-dec`: AAC-LC and HE-AAC v1 | `BackgroundAudio` |
+| `build_faad2.sh` | `faad`: FAAD2 | `faad2` release |
+
+- All but FAAD2 and Helix need a FAAC checkout, for the MP4 reading and writing of `libfaam`.
+- The FDK builds do not use the system's `libfdk-aac`, so a package update cannot move scores.
+- `compare_codecs.py` still encodes with `fdkaac`, not with `fdkenc`.
+
 ## Decoder timing protocol
 
 `compare_codecs.py` retains its concurrent timing default (`--speed-workers 0`,
