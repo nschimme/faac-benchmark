@@ -116,24 +116,24 @@ class Encoder:
         return env
 
 
-_FAAC_CBR_CACHE = {}
+_FAAC_OPTION_CACHE = {}
 
 
-def faac_has_cbr(binary_path, env=None):
-    """True when this faac build documents --cbr in its help text."""
-    key = (binary_path, tuple(sorted((env or {}).items())) if env else None)
-    if key not in _FAAC_CBR_CACHE:
+def faac_has_option(binary_path, option, env=None):
+    """True when this faac build documents the option in its help text."""
+    key = (binary_path, option, tuple(sorted((env or {}).items())) if env else None)
+    if key not in _FAAC_OPTION_CACHE:
         found = False
         for flag in ("--help", "-H", "--help-advanced", "-h"):
             try:
                 res = safe_run([binary_path, flag], capture_output=True, check=False, env=env)
-                if "--cbr" in (res.stdout or "") + (res.stderr or ""):
+                if option in (res.stdout or "") + (res.stderr or ""):
                     found = True
                     break
             except Exception:
                 pass
-        _FAAC_CBR_CACHE[key] = found
-    return _FAAC_CBR_CACHE[key]
+        _FAAC_OPTION_CACHE[key] = found
+    return _FAAC_OPTION_CACHE[key]
 
 
 class FAACEncoder(Encoder):
@@ -142,7 +142,7 @@ class FAACEncoder(Encoder):
         self.legacy = is_faac_legacy(binary_path, lib_override=lib_override)
         # Whether `--cbr` exists is a property of the build, not of --object-type
         # support: a CLI can have one without the other.
-        self.supports_cbr = (not self.legacy) and faac_has_cbr(binary_path, self.get_run_env() or None)
+        self.supports_cbr = (not self.legacy) and faac_has_option(binary_path, "--cbr", self.get_run_env() or None)
         # What get_encode_cmd uses when a caller names no rate_control. Callers
         # that pass one explicitly (phase1, phase4_haze) are unaffected.
         self.default_rate_control = "abr"
@@ -179,8 +179,10 @@ class FAACEncoder(Encoder):
                 cmd.extend(["--object-type", "he-aac-v2"])
             elif self.profile == "lc":
                 cmd.extend(["--object-type", "lc"])
-            if not self.pns:
-                cmd.extend(["--pns", "0"])
+        if not self.pns:
+            # older builds take a level instead
+            env = self.get_run_env() or None
+            cmd.extend(["--no-pns"] if faac_has_option(self.binary_path, "--no-pns", env) else ["--pns", "0"])
         cmd.append(input_path)
         return cmd
 

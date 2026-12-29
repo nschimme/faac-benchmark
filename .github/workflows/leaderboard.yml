@@ -78,6 +78,17 @@ jobs:
             --faad-bin build/faac/src/build/frontend/faad \
             --output leaderboard_ci.md
 
+      # Decoders draw their own noise, so only streams without PNS can be
+      # compared sample by sample. They have no place in the ranking.
+      - name: Check FAAD against the reference decoder
+        run: |
+          python3 compare_codecs.py --gate --mode both --include-pns-off \
+            --scenarios 48k_stereo_24k,48k_stereo_48k,48k_stereo_128k \
+            --skip-mos --skip-stereo --skip-transient --skip-graphs \
+            --faac-bin build/faac/src/build/frontend/faac \
+            --faad-bin build/faac/src/build/frontend/faad \
+            --output conformance_ci.md --results-json conformance_ci.json
+
       - name: Upload Leaderboard Artifact
         uses: actions/upload-artifact@v7
         with:

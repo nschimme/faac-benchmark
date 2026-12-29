@@ -15,7 +15,9 @@ class GateCheckTest(unittest.TestCase):
 
     def test_an_intact_decode_passes(self):
         row = {"row_key": "faad3_x", "tool": "FAAD3 x", "scenario": "s", "filename": "f", "decode_valid": True}
-        self.assertTrue(evaluate_gate([row], [])[0])
+        ok, lines = evaluate_gate([row], [])
+        self.assertTrue(ok)
+        self.assertTrue(any(line.startswith("WARN: no PNS-free") for line in lines))
 
 
 if __name__ == "__main__":

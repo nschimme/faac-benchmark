@@ -67,15 +67,30 @@ class TestEncoders(unittest.TestCase):
 
     def test_faac_without_cbr_in_help_is_not_cbr_capable(self):
         from unittest import mock
-        enc._FAAC_CBR_CACHE.clear()
+        enc._FAAC_OPTION_CACHE.clear()
         out = mock.Mock(stdout="usage: faac --object-type", stderr="")
         with mock.patch.object(enc, "safe_run", return_value=out):
-            self.assertFalse(enc.faac_has_cbr("/x/faac"))
-        enc._FAAC_CBR_CACHE.clear()
+            self.assertFalse(enc.faac_has_option("/x/faac", "--cbr"))
+        enc._FAAC_OPTION_CACHE.clear()
         out = mock.Mock(stdout="-b ABR  --cbr CBR", stderr="")
         with mock.patch.object(enc, "safe_run", return_value=out):
-            self.assertTrue(enc.faac_has_cbr("/y/faac"))
-        enc._FAAC_CBR_CACHE.clear()
+            self.assertTrue(enc.faac_has_option("/y/faac", "--cbr"))
+        enc._FAAC_OPTION_CACHE.clear()
+
+    def test_faac_turns_pns_off_the_way_its_build_does(self):
+        from unittest import mock
+        for help_text, legacy, option in (("--object-type --no-pns", False, ["--no-pns"]),
+                                          ("--object-type --pns", False, ["--pns", "0"]),
+                                          ("--pns", True, ["--pns", "0"])):
+            enc._FAAC_OPTION_CACHE.clear()
+            out = mock.Mock(stdout=help_text, stderr="")
+            with mock.patch.object(enc, "safe_run", return_value=out), \
+                    mock.patch.object(enc, "is_faac_legacy", return_value=legacy):
+                cmd = enc.FAACEncoder("FAAC", "/x/faac", pns=False).get_encode_cmd("in", "out", 128, 2, 48000)
+                self.assertEqual(cmd[-1 - len(option):-1], option)
+                cmd = enc.FAACEncoder("FAAC", "/x/faac").get_encode_cmd("in", "out", 128, 2, 48000)
+                self.assertFalse([a for a in cmd if "pns" in a])
+        enc._FAAC_OPTION_CACHE.clear()
 
     def test_afconvert_is_forced_to_cbr(self):
         af = enc.AFConvertEncoder("Apple AAC", "/usr/bin/afconvert", profile="lc")

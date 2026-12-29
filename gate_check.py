@@ -78,7 +78,10 @@ def evaluate_gate(decoder_results, decoder_robustness_results):
                          f"{r['conformance_snr_db']:.1f} dB < {CONFORMANCE_SNR_FLOOR_DB:.0f} dB")
     else:
         measured = [r for r in faad3_rows if isinstance(r.get("conformance_snr_db"), (int, float))]
-        lines.append(f"PASS: faad3 conformance SNR >= {CONFORMANCE_SNR_FLOOR_DB:.0f} dB on all {len(measured)} measured streams")
+        if measured:
+            lines.append(f"PASS: faad3 conformance SNR >= {CONFORMANCE_SNR_FLOOR_DB:.0f} dB on all {len(measured)} measured streams")
+        else:
+            lines.append("WARN: no PNS-free streams measured for conformance SNR (see --include-pns-off)")
 
     # fdkaac's HE-AAC priming assumes libfdk's decoder, which removes the SBR
     # delay internally; spec-delay decoders (FAAD2 included) land 961 samples

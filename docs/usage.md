@@ -188,14 +188,14 @@ each bitstream again per tool under test:
 
 **Gated stream variants.** PNS is the one AAC tool whose decoder output is
 non-normative (each decoder draws its own noise), so a sample-level
-conformance bar can only be held on PNS-free streams. Outside `--mode
-encoder` the harness therefore adds encoder rows that exist only to feed the
-decoder gate (`gate_check.py`): faac and ffmpeg "(PNS off)" rows
-(`--pns 0` / `-aac_pns 0`, row key `*_nopns_*`), plus fdkaac's HE/HE-v2
-rows, which never use PNS. Each of those is also emitted as an ADTS stream
+conformance bar can only be held on PNS-free streams. fdkaac's HE/HE-v2 rows
+never use PNS; options add encoder rows that exist only to feed the decoder
+gate (`gate_check.py`), which warns when it had no such stream.
+`--include-pns-off` adds faac and ffmpeg "(PNS off)" rows (`--no-pns` /
+`-aac_pns 0`, row key `*_nopns_*`). `--include-adts` also emits ADTS streams
 (`*_adts_*`), so the ADTS header/resync path is gated as well as the MP4
-container and AudioSpecificConfig path. When `--faam-bin` is given (or
-`faam` is on PATH), fdkaac's HE streams are additionally muxed by faam with
+container and AudioSpecificConfig path. With `--include-faam-variations` and
+`faam` available, fdkaac's HE streams are additionally muxed by faam with
 the SBR/PS signalling forms no encoder here writes: implicit (no
 signalling, the decoder must detect SBR in the payload), explicit
 hierarchical SBR (AOT 5) and explicit hierarchical PS (AOT 29). Every other
