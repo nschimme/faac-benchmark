@@ -8,7 +8,9 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Apple's encoder needs a Mac, and those runners are scarce: only on request.
   macos-smoke:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -19,7 +21,7 @@ jobs:
         run: |
           brew install ffmpeg
           python3 -m pip install -r requirements.txt
-      - name: Check speech scoring and Apple AAC
+      - name: Check Apple AAC
         run: RUN_MACOS_NATIVE_SMOKE=1 python3 -m unittest tests.test_macos_smoke -v
 
   codec-leaderboard:
