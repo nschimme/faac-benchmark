@@ -356,7 +356,7 @@ def get_decoder_instance(decoder_type="ffmpeg", binary_path=None, lib_override=N
         if not ver and f_bin and os.path.exists(f_bin):
             # Builds against the system's library name its version instead.
             ver = probe_version(f_bin, ["-v", "--version"], [r"(AOSP \d{4}-\d{2})", r"libfdk-aac\s+(\d+\.\d+(?:\.\d+)*)"])
-        display_name = f"FDK AAC {ver}" if ver else "FDK AAC"
+        display_name = f"FDK {ver}" if ver and ver.startswith("AOSP") else f"FDK AAC {ver}" if ver else "FDK AAC"
         return FDKDecoder(display_name, f_bin, "fdk_aac_dec")
 
     elif decoder_type in ("xaac", "xaacdec", "libxaac", "ittiam", "ittiam_aac"):
