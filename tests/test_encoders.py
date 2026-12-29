@@ -205,6 +205,9 @@ class TestEncoders(unittest.TestCase):
         af_lc = enc.AFConvertEncoder("Apple AAC", "/usr/bin/afconvert", profile="lc")
         ok_lc_6ch, _ = af_lc.supports_scenario(256, 6, 44100)
         self.assertTrue(ok_lc_6ch)
+        self.assertFalse(af_lc.supports_scenario(96, 6, 44100)[0])
+        cmd = af_lc.get_encode_cmd("in.wav", "out.m4a", 256, 6, 44100)
+        self.assertEqual(cmd[cmd.index("-l") + 1], "AAC_5_1")
 
         af_he = enc.AFConvertEncoder("Apple AAC", "/usr/bin/afconvert", profile="he")
         ok_he_2ch, _ = af_he.supports_scenario(48, 2, 44100)

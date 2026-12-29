@@ -311,6 +311,8 @@ class AFConvertEncoder(Encoder):
             return False, f"Apple AAC ({profile_label(self.profile)}) only supports max 2 channels (got {channels})"
         if channels > 6 and channels != 8:
             return False, f"Apple AAC is not encoded here for {channels} channels"
+        if channels == 6 and bitrate_kbps < 160:
+            return False, f"Apple AAC needs 160 kbps or more for 5.1 (got {bitrate_kbps} kbps)"
 
         br_per_ch = bitrate_kbps / max(1, channels)
         if self.profile == "he":
@@ -327,6 +329,10 @@ class AFConvertEncoder(Encoder):
     def get_encode_cmd(self, input_path, output_path, bitrate_kbps, channels, sample_rate):
         d_val = "aacp" if self.profile == "hev2" else ("aach" if self.profile == "he" else "aac")
         bps = bitrate_kbps * 1000
+        if channels == 6:
+            # A WAV with side speakers, the usual 5.1, is refused without a layout.
+            return [self.binary_path, "-f", "m4af", "-d", d_val, "-s", "0", "-b", str(bps), "-l", "AAC_5_1",
+                    input_path, output_path]
         if channels == 8:
             # afconvert needs the output layout named for 8 channels. AAC_7_1_B is front, side
             # and back pairs (C L R Ls Rs Rls Rrs LFE), the 7.1 of the 7.1 corpus; afconvert

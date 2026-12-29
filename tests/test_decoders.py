@@ -9,10 +9,11 @@ import codec_bench.decoders as dec
 import utils
 
 class TestDecoders(unittest.TestCase):
-    def test_afconvert_decodes_8_channels_in_wave_order(self):
+    def test_afconvert_decodes_surround_in_wave_order(self):
         d = dec.AFConvertDecoder("Apple AAC", "/usr/bin/afconvert")
-        d._channels = staticmethod(lambda path: 8)
-        self.assertEqual(d.get_decode_cmd("in.m4a", "out.wav")[-4:-2], ["-l", "WAVE_7_1"])
+        for channels, layout in ((3, "MPEG_3_0_A"), (4, "MPEG_4_0_A"), (5, "MPEG_5_0_A"), (6, "MPEG_5_1_A"), (8, "WAVE_7_1")):
+            d._channels = staticmethod(lambda path: channels)
+            self.assertEqual(d.get_decode_cmd("in.m4a", "out.wav")[-4:-2], ["-l", layout])
         d._channels = staticmethod(lambda path: 2)
         self.assertNotIn("-l", d.get_decode_cmd("in.m4a", "out.wav"))
 
