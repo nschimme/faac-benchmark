@@ -3,8 +3,12 @@
 # Build the fdkdec CLI (decodes MP4/M4A or raw ADTS AAC via libfdk-aac)
 # for compare_codecs.py.
 #
-# Requires: libfdk-aac development files and a FAAC checkout (path via
-# $FAAC_SRC, default ../faac next to this faac-benchmark checkout).
+# The decoder comes from the pinned AOSP sources that build_fdkenc.sh takes the
+# encoder from, not from the system: it scores xHE-AAC, and a package update
+# must not move those scores.
+#
+# Requires: a FAAC checkout (path via $FAAC_SRC, default ../faac next to this
+# faac-benchmark checkout).
 #
 
 set -euo pipefail
@@ -33,26 +37,25 @@ if [[ -z "$FAAM_LIB" || ! -f "$FAAM_LIB" ]]; then
     exit 1
 fi
 
-if pkg-config --exists fdk-aac; then
-    FDK_PREFIX="$(pkg-config --variable=prefix fdk-aac)"
-    read -r -a FDK_CFLAGS <<< "$(pkg-config --cflags fdk-aac)"
-    read -r -a FDK_LIBS <<< "$(pkg-config --libs fdk-aac)"
-else
-    FDK_PREFIX="${FDK_PREFIX:-$(brew --prefix fdk-aac 2>/dev/null || echo /opt/homebrew)}"
-    FDK_CFLAGS=(-I "$FDK_PREFIX/include")
-    FDK_LIBS=(-L "$FDK_PREFIX/lib" -lfdk-aac)
-fi
-if [[ ! -f "$FDK_PREFIX/include/fdk-aac/aacdecoder_lib.h" ]]; then
-    echo "error: libfdk-aac headers not found under $FDK_PREFIX (install libfdk-aac development files)" >&2
-    exit 1
-fi
+source "$SCRIPT_DIR/aosp_aac.sh"
+fetch_aosp_aac cpp
 
 mkdir -p "$BIN_DIR"
+INC_DIR="$FDK_AOSP_DIR/include-dec"
+mkdir -p "$INC_DIR"
+
+# fdkdec.c includes the public headers as an installed libfdk-aac has them.
+rm -f "$INC_DIR/fdk-aac"
+ln -s "$AOSP_AAC_SRC/cpp/libAACdec/include" "$INC_DIR/fdk-aac"
+
+echo "==> Building the FDK decoder library..." >&2
+LIB_DEC="$FDK_AOSP_DIR/libfdkaacdec.a"
+build_fdk_lib "$LIB_DEC" libAACdec libArithCoding libDRCdec libFDK libMpegTPDec libPCMutils libSACdec libSBRdec libSYS
 
 echo "==> Compiling fdkdec..." >&2
-gcc -O2 -o "$TARGET_BIN" "$SCRIPT_DIR/fdkdec/fdkdec.c" \
-    -I "$FAAC_SRC/include" "${FDK_CFLAGS[@]}" \
-    "$FAAM_LIB" "${FDK_LIBS[@]}" >&2
+gcc -O2 -DFDK_AOSP_DATE="\"$AOSP_AAC_DATE\"" -c "$SCRIPT_DIR/fdkdec/fdkdec.c" -o "$FDK_AOSP_DIR/fdkdec.o" \
+    -I "$FAAC_SRC/include" -I "$INC_DIR" -I "$AOSP_AAC_SRC/cpp/libSYS/include" >&2
+g++ -o "$TARGET_BIN" "$FDK_AOSP_DIR/fdkdec.o" "$FAAM_LIB" "$LIB_DEC" -lm >&2
 
 chmod +x "$TARGET_BIN"
 echo "$TARGET_BIN"

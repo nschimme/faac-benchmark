@@ -201,6 +201,11 @@ int main(int argc, char **argv) {
     size_t adts_mem_sz = 0;
     FILE *f_adts_mem = NULL;
 
+    bool usac = false;
+    uint32_t *usac_sizes = NULL;
+    uint32_t usac_frames = 0;
+    char *usac_meta_buf = NULL; /* meta text for the decoder testbench, read via fmemopen */
+
     if (is_mp4) {
         /* Input is MP4/M4A: demux in-memory using libfaam directly */
         faam_io io = make_file_io(fin);
@@ -239,8 +244,9 @@ int main(int argc, char **argv) {
             return 1;
         }
 
-        /* Read track's AudioSpecificConfig (codec_data) to determine the exact core rate & profile */
-        uint8_t cdata[64];
+        /* Read track's AudioSpecificConfig (codec_data) to determine the exact core rate & profile.
+         * USAC's UsacConfig is larger than an AAC ASC, so size for FAAM_CODEC_DATA_MAX. */
+        uint8_t cdata[1024];
         uint32_t clen = 0;
         int aot = 2;
         int sr_idx = -1;
@@ -248,11 +254,18 @@ int main(int argc, char **argv) {
 
         if (faam_demuxer_get_codec_data(demuxer, 1, cdata, sizeof(cdata), &clen) == FAAM_OK && clen >= 2) {
             aot = (cdata[0] >> 3) & 0x1F;
-            sr_idx = ((cdata[0] & 0x7) << 1) | ((cdata[1] >> 7) & 0x1);
-            asc_channels = (cdata[1] >> 3) & 0xF;
-            /* Backward-compatible signalling follows the core config: sync extension 0x2b7 */
-            sbr_signalled = aot == 5 || aot == 29 ||
-                            (clen >= 4 && (((cdata[2] << 3) | (cdata[3] >> 5)) & 0x7ff) == 0x2b7);
+            /* AOT escape: 5 bits of 31 followed by 6 bits (AOT - 32); 42 is USAC */
+            if (aot == 31 && clen >= 2) {
+                int ext = ((cdata[0] & 0x7) << 3) | (cdata[1] >> 5);
+                usac = (ext + 32) == 42;
+            }
+            if (!usac) {
+                sr_idx = ((cdata[0] & 0x7) << 1) | ((cdata[1] >> 7) & 0x1);
+                asc_channels = (cdata[1] >> 3) & 0xF;
+                /* Backward-compatible signalling follows the core config: sync extension 0x2b7 */
+                sbr_signalled = aot == 5 || aot == 29 ||
+                                (clen >= 4 && (((cdata[2] << 3) | (cdata[3] >> 5)) & 0x7ff) == 0x2b7);
+            }
         }
 
         if (sr_idx < 0 || sr_idx > 12) {
@@ -272,6 +285,16 @@ int main(int argc, char **argv) {
         uint8_t last_frame[8192];
         uint32_t last_len = 0;
         int flush_left = 0, flushed = 0;
+
+        /* USAC: the decoder testbench wants the raw elementary stream (the codec data
+         * already carries the GA-style header and UsacConfig) plus a metadata file with
+         * the per-frame sizes; it does the gapless trim itself from that metadata. */
+        uint32_t usac_cap = 0;
+
+        if (usac && clen > 0) {
+            fwrite(cdata, 1, clen, f_adts_mem);
+        }
+
         for (;;) {
             if (flush_left > 0) {
                 /* Replay the last frame: the decoder holds back its final delay, and the
@@ -280,20 +303,31 @@ int main(int argc, char **argv) {
                 frame_len = last_len;
                 flush_left--;
             } else if (faam_demuxer_read_frame(demuxer, frame_buf, sizeof(frame_buf), &frame_len) != FAAM_OK) {
-                if (!flushed && last_len > 0 && gapless.total_samples > 0) {
+                if (!usac && !flushed && last_len > 0 && gapless.total_samples > 0) {
                     flushed = 1;
                     flush_left = 2;
                     continue;
                 }
                 break;
             }
+
+            if (usac) {
+                fwrite(frame_buf, 1, frame_len, f_adts_mem);
+                if (usac_frames == usac_cap) {
+                    usac_cap = usac_cap ? usac_cap * 2 : 256;
+                    usac_sizes = realloc(usac_sizes, usac_cap * sizeof(*usac_sizes));
+                }
+                usac_sizes[usac_frames++] = frame_len;
+                continue;
+            }
+
             uint8_t adts[7];
             int aot = 2; /* AAC LC default */
             int profile = aot - 1;
             int frame_length = frame_len + 7;
 
             /* In AAC elementary bitstreams, determine core channels from the first syntax element:
-             * Element ID 0 = ID_SCE (Single Channel Element / Mono / HE-v2 Parametric Stereo) -> 1 ch
+             * Element ID 0 = ID_SCE (Single Channel Element / Mono / HE-AACv1 Parametric Stereo) -> 1 ch
              * Element ID 1 = ID_CPE (Channel Pair Element / Stereo) -> 2 ch */
             int ch = tinfo.channels;
             if (frame_len > 0) {
@@ -318,6 +352,57 @@ int main(int argc, char **argv) {
             }
         }
         fclose(f_adts_mem);
+
+        if (usac) {
+            /* The testbench's -imeta: handling lives in its main(), which we bypass;
+             * ixheaacd_main_process reads the metadata from the meta_info global, so
+             * parse the same text format in memory and set raw_testing ourselves. */
+            char *mtext = NULL;
+            size_t msize = 0;
+            FILE *fm = open_memstream(&mtext, &msize);
+            if (!fm) {
+                perror("Failed to open USAC metadata buffer");
+                free(usac_sizes);
+                faam_demuxer_close(&demuxer);
+                fclose(fin);
+                return 1;
+            }
+            fprintf(fm, "-dec_info_init:%u\n", clen);
+            fprintf(fm, "-g_track_count:1\n");
+            fprintf(fm, "-ia_mp4_stsz_entries:%u\n", usac_frames);
+            fprintf(fm, "-movie_time_scale:%u\n", tinfo.timescale);
+            fprintf(fm, "-media_time_scale:%u\n", tinfo.timescale);
+            /* The container counts gapless samples at the core rate; the decoder trims at
+             * the output rate and the factor is only known from the decoded WAV header.
+             * Leave the decoder's trim off (0) and trim here afterwards, as for AAC. */
+            fprintf(fm, "-playTimeInSamples:0\n");
+            fprintf(fm, "-startOffsetInSamples:%u\n", gapless.encoder_delay);
+            fprintf(fm, "-useEditlist:1\n");
+            for (uint32_t i = 0; i < usac_frames; i++)
+                fprintf(fm, "-ia_mp4_stsz_size:%u\n", usac_sizes[i]);
+            fclose(fm);
+            free(usac_sizes);
+
+            FILE *fmeta = fmemopen(mtext, msize, "r");
+            if (!fmeta) {
+                perror("Failed to open USAC metadata for parsing");
+                free(mtext);
+                faam_demuxer_close(&demuxer);
+                fclose(fin);
+                return 1;
+            }
+            if (ixheaacd_read_metadata_info(fmeta, &meta_info) != 0) {
+                fprintf(stderr, "Failed to parse USAC metadata\n");
+                fclose(fmeta);
+                free(mtext);
+                faam_demuxer_close(&demuxer);
+                fclose(fin);
+                return 1;
+            }
+            fclose(fmeta);
+            usac_meta_buf = mtext;
+        }
+
         faam_demuxer_close(&demuxer);
         fclose(fin);
     } else {
@@ -325,7 +410,7 @@ int main(int argc, char **argv) {
     }
 
     /* Build args for in-process libxaac decoder call */
-    char **core_argv = malloc((argc + 4) * sizeof(char *));
+    char **core_argv = malloc((argc + 6) * sizeof(char *));
     core_argv[0] = argv[0];
     int cidx = 1;
     for (int i = 1; i < argc; i++) {
@@ -336,6 +421,9 @@ int main(int argc, char **argv) {
         } else {
             core_argv[cidx++] = argv[i];
         }
+    }
+    if (usac) {
+        core_argv[cidx++] = "-mp4:1";
     }
     core_argv[cidx] = NULL;
 
@@ -371,7 +459,7 @@ int main(int argc, char **argv) {
     g_pf_out = f_wav_mem;
 
     g_w_malloc_count = 0;
-    raw_testing = 0;
+    raw_testing = usac ? 1 : 0;
     eld_testing = 0;
     mpeg_d_drc_on = 0;
 
@@ -395,8 +483,10 @@ int main(int argc, char **argv) {
         g_pf_out = NULL;
     }
     if (g_pf_meta) { fclose(g_pf_meta); g_pf_meta = NULL; metadata_mp4_stsz_size_free(&meta_info); }
+    else if (usac) { metadata_mp4_stsz_size_free(&meta_info); }
     if (g_pf_inp) { FileWrapper_Close(g_pf_inp); g_pf_inp = NULL; }
     if (adts_mem_buf) { free(adts_mem_buf); adts_mem_buf = NULL; }
+    if (usac_meta_buf) { free(usac_meta_buf); usac_meta_buf = NULL; }
 
     if (ret != 0) {
         fprintf(stderr, "libxaac decoding failed with code %d\n", ret);
@@ -404,7 +494,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Apply gapless trimming and write final output WAV directly */
+    /* Apply gapless trimming and write final output WAV directly. */
     if (is_mp4 && (gapless.encoder_delay > 0 || gapless.end_padding > 0)) {
         /* Gapless values count samples at the container's core rate; HE-AAC decodes to a multiple of it. */
         uint32_t unit = 1;
@@ -414,8 +504,10 @@ int main(int argc, char **argv) {
         }
         /* libxaac has no call that reports its output latency. Measured on faac, FDK and
          * libxaac streams at 32, 44.1 and 48 kHz, mono and stereo, it places SBR output 962
-         * samples later than the reference decoders the container's priming assumes. */
-        const uint32_t sbr_extra = (unit > 1 || sbr_signalled) ? 962 : 0;
+         * samples later than the reference decoders the container's priming assumes. USAC has
+         * no such measured offset: the decoder's designed skip is the container's encoder
+         * delay, scaled to the output rate. */
+        const uint32_t sbr_extra = usac ? 0 : ((unit > 1 || sbr_signalled) ? 962 : 0);
         trim_and_save_wav((const uint8_t *)wav_mem_buf, wav_mem_sz, out_wav,
                           gapless.encoder_delay * unit + sbr_extra, gapless.end_padding * unit,
                           gapless.total_samples * unit);
