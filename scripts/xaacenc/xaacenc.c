@@ -290,7 +290,10 @@ int main(int argc, char **argv) {
             aot = atoi(argv[i] + 5);
         } else if (!strncmp(argv[i], "-usac:", 6)) {
             is_usac = (atoi(argv[i] + 6) != 0);
-        } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "-help") || !strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
+        } else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
+            printf("%s (libxaac %s)\n", "xaacenc", XAAC_VERSION);
+            return 0;
+        } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "-help")) {
             ixheaace_version ver = {0};
             ixheaace_get_lib_id_strings(&ver);
             ia_enhaacplus_enc_display_id_message(ver.p_lib_name, ver.p_version_num);

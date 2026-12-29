@@ -422,7 +422,7 @@ python3 scripts/corrupt_decode_check.py --decoder bin/helix-aac-dec \
 |---|---|---|
 | `build_fdkdec.sh` | `fdkdec`: FDK decoder, all profiles | AOSP `external/aac`, pinned commit |
 | `build_fdkenc.sh` | `fdkenc`: FDK encoder, AAC-LC to xHE-AAC | the same checkout |
-| `build_libxaac.sh` | `xaacenc`, `xaacdec`: Ittiam, up to xHE-AAC | `libxaac` |
+| `build_libxaac.sh` | `xaacenc`, `xaacdec`: Ittiam, up to xHE-AAC | `libxaac` release, pinned |
 | `build_helix_aac.sh` | `helix-aac-dec`: AAC-LC and HE-AAC v1 | `BackgroundAudio` |
 | `build_faad2.sh` | `faad`: FAAD2 | `faad2` release |
 

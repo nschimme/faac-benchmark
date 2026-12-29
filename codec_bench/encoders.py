@@ -509,7 +509,7 @@ def get_encoder_instance(encoder_type="faac", binary_path=None, lib_override=Non
                 x_bin = shutil.which("xaacenc")
         ver = version
         if not ver and x_bin and os.path.exists(x_bin):
-            ver = probe_version(x_bin, ["-help", "-h", "-v"], [r"IXHEAACE\s*:\s*V?(\d+\.\d+(?:\.\d+)*)"])
+            ver = probe_version(x_bin, ["--version"], [r"libxaac (\d+\.\d+(?:\.\d+)*)"])
         display_name = f"Ittiam AAC {ver}" if ver else "Ittiam AAC"
         return IttiamAACEncoder(display_name, x_bin, "xaac_enc", profile)
 
@@ -783,7 +783,7 @@ def detect_encoders(args):
                 xaac_enc_bins = [which_xaac]
 
     for x_bin in xaac_enc_bins:
-        ver = probe_version(x_bin, ["-help", "-h", "-v"], [r"IXHEAACE\s*:\s*V?(\d+\.\d+(?:\.\d+)*)"])
+        ver = probe_version(x_bin, ["--version"], [r"libxaac (\d+\.\d+(?:\.\d+)*)"])
         name, tool_id = make_unique_name_and_id("Ittiam AAC", ver, "xaac_enc", existing_names, existing_ids)
         for p in ["lc", "he", "hev2"]:
             enc = IttiamAACEncoder(name, x_bin, tool_id, p)

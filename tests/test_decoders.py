@@ -18,7 +18,7 @@ class TestDecoders(unittest.TestCase):
         self.assertNotIn("-l", d.get_decode_cmd("in.m4a", "out.wav"))
 
     def test_ittiam_aac_decoder_command_and_factory(self):
-        dec_ittiam = dec.IttiamAACDecoder("Ittiam AAC 1.41", "/usr/bin/xaacdec", tool_id="xaac_dec")
+        dec_ittiam = dec.IttiamAACDecoder("Ittiam AAC 0.1.14", "/usr/bin/xaacdec", tool_id="xaac_dec")
         self.assertFalse(dec_ittiam.requires_adts)
         cmd = dec_ittiam.get_decode_cmd("in.m4a", "out.wav")
         self.assertEqual(cmd, ["/usr/bin/xaacdec", "-ifile:in.m4a", "-ofile:out.wav"])

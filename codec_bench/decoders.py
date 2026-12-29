@@ -379,7 +379,7 @@ def get_decoder_instance(decoder_type="ffmpeg", binary_path=None, lib_override=N
                     x_bin = shutil.which("xaacdec")
         ver = version
         if not ver and x_bin and os.path.exists(x_bin):
-            ver = probe_version(x_bin, ["-help", "-h", "-v"], [r"Rev:\s*(\d+\.\d+(?:\.\d+)*)", r"v?(\d+\.\d+(?:\.\d+)*)"])
+            ver = probe_version(x_bin, ["--version"], [r"libxaac (\d+\.\d+(?:\.\d+)*)"])
         display_name = f"Ittiam AAC {ver}" if ver else "Ittiam AAC"
         return IttiamAACDecoder(display_name, x_bin, "xaac_dec")
 

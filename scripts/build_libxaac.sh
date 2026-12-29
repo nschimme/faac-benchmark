@@ -55,13 +55,19 @@ if [[ ! -f "$LIBFAAM_A" ]]; then
     fi
 fi
 
-# Clone and build libxaac static libraries
-if [[ ! -d "$BUILD_DIR/src" ]]; then
-    echo "==> Cloning libxaac..." >&2
-    git clone --depth 1 https://github.com/ittiam-systems/libxaac.git "$BUILD_DIR/src" >&2
-fi
-
+# Clone and build libxaac static libraries. A fixed release, so that an update
+# cannot move scores unnoticed.
+XAAC_VERSION="0.1.14"
+XAAC_COMMIT="2fbadd57bca46693b7a077bcf1513131106d960c"
 XAAC_SRC="$BUILD_DIR/src"
+if [[ ! -d "$XAAC_SRC" ]]; then
+    echo "==> Cloning libxaac..." >&2
+    git clone --depth 1 --branch "v$XAAC_VERSION" https://github.com/ittiam-systems/libxaac.git "$XAAC_SRC" >&2
+fi
+if [[ "$(git -C "$XAAC_SRC" rev-parse HEAD)" != "$XAAC_COMMIT" ]]; then
+    git -C "$XAAC_SRC" fetch --depth 1 origin "$XAAC_COMMIT" >&2
+    git -C "$XAAC_SRC" checkout -f "$XAAC_COMMIT" >&2
+fi
 
 # Patch ixheaace_testbench.c to support WAV files with LIST/INFO metadata chunks
 if grep -q "count > 40" "$XAAC_SRC/test/encoder/ixheaace_testbench.c" 2>/dev/null; then
@@ -110,7 +116,7 @@ gcc -O3 ${ENC_DEFS[@]} ${NEON_UNDEFS[@]+"${NEON_UNDEFS[@]}"} \
     -I"$XAAC_SRC/encoder/drc_src" \
     -I"$XAAC_SRC/common" \
     -I"$XAAC_SRC/test/encoder" \
-    -I"$FAAC_DIR/include" \
+    -I"$FAAC_DIR/include" -DXAAC_VERSION="\"$XAAC_VERSION\"" \
     "$BENCH_ROOT/scripts/xaacenc/xaacenc.c" \
     "$BUILD_DIR/build/ixheaace_testbench.o" \
     "$XAAC_SRC/test/encoder/ixheaace_error.c" \
@@ -134,7 +140,7 @@ gcc -O3 ${DEC_DEFS[@]} ${NEON_UNDEFS[@]+"${NEON_UNDEFS[@]}"} \
     -I"$XAAC_SRC/decoder/drc_src" \
     -I"$XAAC_SRC/common" \
     -I"$XAAC_SRC/test/decoder" \
-    -I"$FAAC_DIR/include" \
+    -I"$FAAC_DIR/include" -DXAAC_VERSION="\"$XAAC_VERSION\"" \
     "$BENCH_ROOT/scripts/xaacdec/xaacdec.c" \
     "$BUILD_DIR/build/ixheaacd_main.o" \
     "$XAAC_SRC/test/decoder/ixheaacd_error.c" \

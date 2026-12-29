@@ -164,7 +164,10 @@ int main(int argc, char **argv) {
             in_file = argv[i] + 7;
         } else if (!strncmp(argv[i], "-ofile:", 7)) {
             out_wav = argv[i] + 7;
-        } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "-help") || !strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
+        } else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
+            printf("%s (libxaac %s)\n", "xaacdec", XAAC_VERSION);
+            return 0;
+        } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "-help")) {
             print_usage();
             return 0;
         }
