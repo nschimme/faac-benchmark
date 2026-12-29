@@ -19,6 +19,13 @@ class GateCheckTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertTrue(any(line.startswith("WARN: no PNS-free") for line in lines))
 
+    def test_conformance_skips_only_the_streams_ffmpeg_gets_wrong(self):
+        row = {"row_key": "faad3_x", "tool": "FAAD3 x", "scenario": "s", "filename": "f", "decode_valid": True,
+               "encoder_row_key": "faac_x_nopns_hev2", "profile": "hev2", "conformance_snr_db": 30.0}
+        self.assertTrue(evaluate_gate([row], [])[0])
+        for key, profile in (("faac_x_nopns_he", "he"), ("fdkaac_x_hev2", "hev2")):
+            self.assertFalse(evaluate_gate([dict(row, encoder_row_key=key, profile=profile)], [])[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -68,7 +68,12 @@ def evaluate_gate(decoder_results, decoder_robustness_results):
     def _pns_free(r):
         key = str(r.get("encoder_row_key", ""))
         return "_nopns" in key or (key.startswith("fdkaac") and r.get("profile") in ("he", "hev2"))
-    faad3_rows = [r for r in decoder_results if _is_faad3(r) and r.get("decode_valid") and _pns_free(r)]
+    # FFmpeg goes on applying old phase values in HE-AAC v2 frames that carry none.
+    # faac switches phase per frame, so on its streams FFmpeg is no reference.
+    def _ffmpeg_phase(r):
+        return str(r.get("encoder_row_key", "")).startswith("faac") and r.get("profile") == "hev2"
+    faad3_rows = [r for r in decoder_results if _is_faad3(r) and r.get("decode_valid")
+                  and _pns_free(r) and not _ffmpeg_phase(r)]
     snr_bad = [r for r in faad3_rows
                if isinstance(r.get("conformance_snr_db"), (int, float)) and r["conformance_snr_db"] < CONFORMANCE_SNR_FLOOR_DB]
     if snr_bad:
