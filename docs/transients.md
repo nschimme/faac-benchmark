@@ -22,7 +22,7 @@ position corresponds to the same NPER event. A `null` denotes an incomplete
 mean; it does not change NPER's event coverage. An empty list means no scored
 events. Missing or stale fields are unavailable, not perfect scores. Passing
 saved results to `compare_codecs.py` and Phase 3 backfill both metrics together. The leaderboard adds the residual
-column only to its existing collapsed pre-echo diagnostic when the field is
+table only to its existing collapsed pre-echo diagnostic when the field is
 present. Neither metric changes MOS ranking or adds a CI gate.
 
 The metric was validated before use: it passed identity at the floor, aligned ±1 sample stability

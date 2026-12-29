@@ -149,6 +149,8 @@ def main():
             cmd_phase1.extend(["--encoder-bin", args.encoder_bin])
         if args.encoder_lib:
             cmd_phase1.extend(["--encoder-lib", args.encoder_lib])
+        if scoring_decoder == "faad" and scoring_decoder_bin:
+            cmd_phase1.extend(["--faad-bin", scoring_decoder_bin])
         if args.sha:
             cmd_phase1.extend(["--sha", args.sha])
         if args.scenarios:

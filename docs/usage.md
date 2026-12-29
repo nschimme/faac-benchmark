@@ -155,7 +155,22 @@ Options:
 - `--gate`: Use the small fixed gate subset (recommended for quick checks).
 - `--skip-mos`: Skip perceptual quality (MOS) calculation.
 - `--faac-bin`, `--fdkaac-bin`, `--ffmpeg-bin`, `--faad-bin`, `--afconvert-bin`: Manual paths to encoder/decoder binaries.
+- `--encoders <globs>`: Comma-separated fnmatch globs matched against `tool_id:profile` or `row_key` (e.g. `--encoders 'faac*:he,fdkaac*:he'`).
 - `--output <file.md>`: Path to write the Markdown leaderboard (default: `leaderboard.md`).
+
+### xHE-AAC
+
+xHE-AAC encoders run with the others when they are found, and are skipped
+otherwise. To compare only them:
+
+```bash
+python3 compare_codecs.py --mode encoder --gate --encoders '*:usac' \
+    --scenarios 48k_stereo --results-json results/xhe.json
+python3 scripts/bd_rate.py results/xhe.json --base-row 'faac*_he' --cand-row 'faac*_usac' --per-rung
+```
+
+All their rows are decoded and scored with `fdkdec`, and skipped if it cannot be
+built. Saved rows that another decoder scored are measured again.
 
 To include the optional FAAD2 2.11.4 reference row, build it and pass the
 printed path explicitly through the normal `--faad-bin` option:

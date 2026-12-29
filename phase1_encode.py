@@ -30,14 +30,15 @@ import multiprocessing
 import fnmatch
 
 from utils import (default_worker_count, WorkerPool, start_orphan_watchdog, corpus_dir, select_corpus_clips, expand_scenario_list,
-                   decode_validate, calculate_provenance_hash, get_binary_size,
+                   decode_validate, decode_validate_faad, calculate_provenance_hash, get_binary_size,
                    get_file_hash, get_elf_section_sizes, get_section_sizes,
                    get_object_sizes, get_toolchain_fp, get_host_fp, is_faac_legacy,
-                   get_audio_es_bytes, ffmpeg_probe, measure_peak_ram, probe_version)
+                   get_audio_es_bytes, object_type_arg, ffmpeg_probe, measure_peak_ram, probe_version)
 
 # Ensure the current directory is in the path for config import
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from config import SCENARIOS, CORPORA, GATE_CLIPS, GATE_FALLBACK_N
+from codec_bench.decoders import default_faad3_path
 
 
 # frontend/main.c prints "Object type: <name> (MPEG-n)[ + TNS][ + M/S][ + PNS]"
@@ -49,10 +50,16 @@ def _has_arg(cmd, flag):
     return flag in cmd or any(arg.startswith(flag + "=") for arg in cmd)
 
 
-def validate_faac_cmd(cmd, rate_control, throughput_variant=None, legacy=False):
+THROUGHPUT_OBJECT_TYPES = {"_lc": "lc", "_he": "he-aac-v1", "_xhe": "xhe-aac"}
+
+
+def validate_faac_cmd(cmd, rate_control, throughput_variant=None, legacy=False, object_type=None):
     """Reject a benchmark argv that would measure a different mode."""
-    if throughput_variant is None and _has_arg(cmd, "--object-type"):
-        raise RuntimeError("scenario encode must not set --object-type")
+    if throughput_variant is None:
+        if object_type is None and _has_arg(cmd, "--object-type"):
+            raise RuntimeError("scenario encode must not set --object-type")
+        if object_type is not None and object_type_arg(cmd) != object_type:
+            raise RuntimeError(f"scenario encode must use --object-type {object_type}")
 
     if rate_control == "vbr":
         if not _has_arg(cmd, "-q") or _has_arg(cmd, "-b"):
@@ -66,14 +73,16 @@ def validate_faac_cmd(cmd, rate_control, throughput_variant=None, legacy=False):
             raise RuntimeError("CBR encode must use -b and --cbr")
 
     if throughput_variant and not legacy:
-        expected = "lc" if throughput_variant == "_lc" else "he-aac-v1"
-        try:
-            actual = cmd[cmd.index("--object-type") + 1]
-        except (ValueError, IndexError):
-            actual = None
-        if actual != expected:
+        expected = THROUGHPUT_OBJECT_TYPES[throughput_variant]
+        if object_type_arg(cmd) != expected:
             raise RuntimeError(
                 f"throughput {throughput_variant} encode must use --object-type {expected}")
+
+
+def encodes_xhe(encoder):
+    """Whether an encoder is a FAAC with xHE-AAC, which is a build option."""
+    return isinstance(encoder, FAACEncoder) and not encoder.legacy and probe_encoder_capability(
+        FAACEncoder(encoder.name, encoder.binary_path, encoder.tool_id, "usac", lib_override=encoder.lib_override))
 
 
 def portable_cmd(cmd):
@@ -168,9 +177,9 @@ def worker_init(cpu_id_queue):
             print(f" Failed to pin process {os.getpid()} to CPU {cpu_id}: {e}")
 
 
-from codec_bench.encoders import FAACEncoder, get_encoder_instance, encoder_row_key
+from codec_bench.encoders import FAACEncoder, get_encoder_instance, encoder_row_key, probe_encoder_capability
 
-def process_sample(encoder, name, cfg, sample, data_dir, precision, env, extra_args=None, rate_control="abr"):
+def process_sample(encoder, name, cfg, sample, data_dir, precision, env, extra_args=None, rate_control="abr", faad=None):
     input_path = os.path.join(data_dir, sample)
     key = f"{name}_{sample}"
     output_path = os.path.join(OUTPUT_DIR, f"{key}_{precision}{encoder.file_ext}")
@@ -183,13 +192,15 @@ def process_sample(encoder, name, cfg, sample, data_dir, precision, env, extra_a
         cmd = encoder.get_encode_cmd(
             input_path, output_path, bitrate_kbps, channels, sample_rate,
             rate_control=rate_control, vbr_q=cfg.get("vbr_q", 100))
+        if cfg.get("object_type"):
+            cmd[-1:-1] = ["--object-type", cfg["object_type"]]
     else:
         cmd = encoder.get_encode_cmd(input_path, output_path, bitrate_kbps, channels, sample_rate)
     if extra_args:
         cmd.extend(extra_args)
 
     if isinstance(encoder, FAACEncoder):
-        validate_faac_cmd(cmd, rate_control, legacy=encoder.legacy)
+        validate_faac_cmd(cmd, rate_control, legacy=encoder.legacy, object_type=cfg.get("object_type"))
 
     try:
         proc, t_duration, peak_ram_kb = measure_peak_ram(list(cmd), env=encoder.get_run_env() or env, check=True)
@@ -206,7 +217,10 @@ def process_sample(encoder, name, cfg, sample, data_dir, precision, env, extra_a
             actual_bitrate = (es_bytes * 8) / (audio_duration * 1000)
 
         # Decode validation
-        valid, decode_err = decode_validate(output_path)
+        if cfg.get("object_type") == "xhe-aac":
+            valid, decode_err = decode_validate_faad(output_path, faad)
+        else:
+            valid, decode_err = decode_validate(output_path)
         if not valid:
             print(f"    [DECODE ERROR] {sample}: {decode_err}")
 
@@ -280,7 +294,8 @@ def run_benchmark(
         rate_control="abr",
         encoder_type="faac",
         encoder_bin=None,
-        encoder_lib=None):
+        encoder_lib=None,
+        faad_bin=None):
     env = os.environ.copy()
 
     encoder_inst = get_encoder_instance(
@@ -311,6 +326,8 @@ def run_benchmark(
         "encoder_version": faac_ver or "unknown",
         "faac_args": " ".join(extra_args) if extra_args else "",
         "rate_control": rate_control,
+        # Recorded, as a build with xHE-AAC is not comparable in size to one without.
+        "xhe": encodes_xhe(encoder_inst),
         "matrix": {},
         "throughput": {},
         "throughput_samples": {},
@@ -344,6 +361,11 @@ def run_benchmark(
                 print(f"  [Scenario: {name}] Warning: Scenario not found in config, skipping.")
                 continue
             cfg = SCENARIOS[name]
+            if cfg.get("object_type") and not results["xhe"]:
+                print(f"  [Scenario: {name}] The encoder is built without xHE-AAC, skipping.")
+                continue
+            if cfg.get("object_type") and not faad_bin:
+                faad_bin = default_faad3_path()
             data_dir = corpus_dir(cfg, EXTERNAL_DATA_DIR)
             if not os.path.exists(data_dir):
                 print(
@@ -411,7 +433,8 @@ def run_benchmark(
                         precision,
                         env,
                         extra_args,
-                        rate_control): sample for sample in samples}
+                        rate_control,
+                        faad_bin): sample for sample in samples}
                 for i, future in enumerate(
                         concurrent.futures.as_completed(futures)):
                     result = future.result()
@@ -460,6 +483,13 @@ def run_benchmark(
                 he_flags.extend(["--object-type", "he-aac-v1"])
                 variants.append(("_he", he_flags))
 
+            xhe_cfg = SCENARIOS["44k1_stereo_xhe_32k"]
+            if results["xhe"]:
+                xhe_flags = ["-q", str(xhe_cfg["vbr_q"])] if rate_control == "vbr" else ["-b", "32"]
+                if rate_control == "cbr":
+                    xhe_flags.append("--cbr")
+                variants.append(("_xhe", xhe_flags + ["--object-type", "xhe-aac"]))
+
             for sample in tp_samples:
                 input_path = os.path.join(tp_dir, sample)
                 sample_stem = os.path.splitext(sample)[0]
@@ -473,14 +503,13 @@ def run_benchmark(
                     try:
                         eff_input = get_short_throughput_wav(input_path) if valgrind_bin else input_path
                         if isinstance(encoder_inst, FAACEncoder):
-                            bitrate = 32 if var_suffix == "_he" else 128
-                            vbr_q = vbr_q_32k if var_suffix == "_he" else vbr_q_128k
+                            bitrate = 128 if var_suffix == "_lc" else 32
+                            vbr_q = {"_lc": vbr_q_128k, "_he": vbr_q_32k, "_xhe": xhe_cfg["vbr_q"]}[var_suffix]
                             tp_cmd = encoder_inst.get_encode_cmd(
                                 eff_input, output_path, bitrate, 2, 44100,
                                 rate_control=rate_control, vbr_q=vbr_q)
                             if not encoder_inst.legacy:
-                                obj = "he-aac-v1" if var_suffix == "_he" else "lc"
-                                tp_cmd[-1:-1] = ["--object-type", obj]
+                                tp_cmd[-1:-1] = ["--object-type", THROUGHPUT_OBJECT_TYPES[var_suffix]]
                         else:
                             tp_cmd = encoder_inst.get_encode_cmd(eff_input, output_path, 128, 2, 44100) if encoder_inst else [bin_path_target]
                             tp_cmd.extend(extra_flags)
@@ -555,6 +584,7 @@ if __name__ == "__main__":
     parser.add_argument("--gate", action="store_true", help="Use the fast fixed gate subset (config.GATE_CLIPS)")
     parser.add_argument("--rate-control", choices=["abr", "vbr", "cbr"], default="abr",
                         help="Rate control mode: abr (-b), vbr (-q), or cbr (-b --cbr: bit reservoir, exact rate)")
+    parser.add_argument("--faad-bin", help="FAAD3 that validates xHE-AAC streams (default: the merged FAAD3 build)")
     parser.add_argument("--build-dir", help="Meson build directory, for per-object sizes and toolchain identity")
     parser.add_argument("--throughput-only", action="store_true",
                         help="Measure only throughput and merge it into an existing output JSON. "
@@ -589,7 +619,8 @@ if __name__ == "__main__":
         rate_control=args.rate_control,
         encoder_type=args.encoder,
         encoder_bin=args.encoder_bin,
-        encoder_lib=args.encoder_lib)
+        encoder_lib=args.encoder_lib,
+        faad_bin=args.faad_bin)
 
     # Ensure results directory exists
     output_json = os.path.abspath(args.output)

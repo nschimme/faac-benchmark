@@ -136,7 +136,8 @@ CORPORA = {
 
 # Report ordering for families: mono speech first (ascending rate), then
 # stereo (ascending rate), then 5.1 surround. Also drives the sort key in utils.
-FAMILY_ORDER = ["16k_mono", "24k_mono", "32k_stereo", "44k1_stereo", "48k_stereo", "44k1_51"]
+FAMILY_ORDER = ["16k_mono", "24k_mono", "32k_stereo", "44k1_stereo", "48k_stereo", "44k1_51",
+                "16k_mono_xhe", "24k_mono_xhe", "44k1_stereo_xhe"]
 
 # vbr_q: FAAC's -q (quantizer quality, 1..5000) chosen so its VBR
 # output lands near this scenario's "bitrate" for representative content --
@@ -431,7 +432,54 @@ SCENARIOS = {
         "corpus": "audio_51",
         "bitrate": 448,
         "vbr_q": 3286,
-        "thresh": 4.3}}  # PROVISIONAL
+        "thresh": 4.3},  # PROVISIONAL
+    # -- xHE-AAC -----------------------------------------------------------
+    # AUTO never picks xHE-AAC, so these name an object type, which every
+    # other scenario must not. An encoder built without it skips them. The
+    # stereo rungs span parametric stereo to plain SBR and make one BD-rate
+    # ladder; the speech ones are where the speech mode works.
+    "16k_mono_xhe_16k": {
+        "mode": "speech",
+        "corpus": "speech_clean_16k",
+        "object_type": "xhe-aac",
+        "bitrate": 16,
+        "vbr_q": 44,
+        "thresh": 2.5},  # PROVISIONAL
+    "24k_mono_xhe_24k": {
+        "mode": "audio",
+        "corpus": "speech_clean_24k",
+        "object_type": "xhe-aac",
+        "bitrate": 24,
+        "vbr_q": 64,
+        "thresh": 3.0},  # PROVISIONAL
+    "44k1_stereo_xhe_24k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 24,
+        "vbr_q": 7,
+        "thresh": 2.4},  # PROVISIONAL
+    "44k1_stereo_xhe_32k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 32,
+        "vbr_q": 15,
+        "thresh": 2.8},  # PROVISIONAL
+    "44k1_stereo_xhe_48k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 48,
+        "vbr_q": 37,
+        "thresh": 3.2},  # PROVISIONAL
+    "44k1_stereo_xhe_64k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 64,
+        "vbr_q": 66,
+        "thresh": 3.6}}  # PROVISIONAL
 
 # Scoring rates are a property of the METRIC ENGINE, not of the content:
 # ViSQOL speech mode is 16 kHz mono, ViSQOL audio / Zimtohrli are 48 kHz

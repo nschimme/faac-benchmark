@@ -9,6 +9,8 @@ import compare_codecs as cd
 from tests.helpers import scenario_at
 
 import contextlib
+import re
+from types import SimpleNamespace
 from unittest import mock as _mock
 
 
@@ -93,18 +95,93 @@ class TestEncoders(unittest.TestCase):
 
     def test_exhale_encoder_commands(self):
         exhale_enc = enc.ExhaleEncoder("xHE-AAC", "/usr/bin/exhale", tool_id="exhale")
-        cmd_low = exhale_enc.get_encode_cmd("in.wav", "out.m4a", 24, 2, 44100)
-        self.assertEqual(cmd_low, ["/usr/bin/exhale", "1", "in.wav", "out.m4a"])
+        for target, channels, rate, preset in (
+                (48, 2, 48000, "a"), (64, 2, 48000, "c"), (96, 2, 48000, "e"), (128, 2, 48000, "5"), (192, 2, 48000, "8"),
+                (48, 2, 32000, "0"), (64, 2, 32000, "1"), (64, 2, 44100, "1"), (16, 1, 16000, "1"), (24, 1, 16000, "5"), (448, 6, 44100, "6"), (24, 1, 24000, "2"), (32, 1, 24000, "3"),
+                (128, 2, 96000, "5")):  # not measured, so the nearest rate
+            self.assertEqual(exhale_enc.select_preset(target, channels, rate)[0], preset, (target, channels, rate))
 
-        cmd_mid = exhale_enc.get_encode_cmd("in.wav", "out.m4a", 64, 2, 44100)
-        self.assertEqual(cmd_mid, ["/usr/bin/exhale", "4", "in.wav", "out.m4a"])
+        self.assertEqual(exhale_enc.get_encode_cmd("in.wav", "out.m4a", 32, 2, 48000),
+                         ["/usr/bin/exhale", "a", "in.wav", "out.m4a"])
+        self.assertEqual(exhale_enc.get_encode_cmd("in.wav", "out.m4a", 64, 2, 48000),
+                         ["/usr/bin/exhale", "c", "in.wav", "out.m4a"])
+        self.assertEqual(exhale_enc.get_encode_cmd("in.wav", "out.m4a", 128, 2, 48000),
+                         ["/usr/bin/exhale", "5", "in.wav", "out.m4a"])
+        self.assertEqual(exhale_enc.get_encode_cmd("in.wav", "out.m4a", 192, 2, 48000),
+                         ["/usr/bin/exhale", "8", "in.wav", "out.m4a"])
 
-        cmd_high = exhale_enc.get_encode_cmd("in.wav", "out.m4a", 192, 2, 44100)
-        self.assertEqual(cmd_high, ["/usr/bin/exhale", "9", "in.wav", "out.m4a"])
+        # Capability check rejects targets >15% away from closest preset
+        ok_16, _ = exhale_enc.supports_scenario(16, 2, 48000)
+        ok_24, _ = exhale_enc.supports_scenario(24, 2, 48000)
+        ok_32, _ = exhale_enc.supports_scenario(32, 2, 48000)
+        ok_40, _ = exhale_enc.supports_scenario(40, 2, 48000)
+        ok_128, _ = exhale_enc.supports_scenario(128, 2, 48000)
+        self.assertFalse(ok_16)
+        self.assertFalse(ok_24)
+        self.assertFalse(ok_32)  # no preset goes below 40 kbps
+        self.assertTrue(ok_40)
+        self.assertTrue(ok_128)
 
-        exhale_ff = enc.ExhaleEncoder("xHE-AAC (FFmpeg)", "/usr/bin/ffmpeg", is_ffmpeg=True)
-        cmd_ff = exhale_ff.get_encode_cmd("in.wav", "out.m4a", 64, 2, 44100)
-        self.assertEqual(cmd_ff, ["/usr/bin/ffmpeg", "-y", "-i", "in.wav", "-c:a", "libmpeghdec", "-b:a", "64k", "-ac", "2", "out.m4a"])
+    def test_detect_encoders_explicit_exhale_is_usac(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        import tempfile, os
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            exhale_path = tf.name
+        try:
+            args = Namespace(
+                faac_bin=None, fdkaac_bin=None, aac_enc_bin=None, falabaac_bin=None,
+                xaac_enc_bin=None, ffmpeg_bin=None, afconvert_bin=None, fdkenc_bin="/nonexistent",
+                exhale_bin=exhale_path, include_other_codecs=False,
+            )
+            with patch.object(enc, "probe_version", return_value="1.2.2"), \
+                 patch.object(enc, "probe_encoder_capability", return_value=True), \
+                 patch.object(enc.shutil, "which", return_value=None):
+                detected = enc.detect_encoders(args)
+            exhale_rows = [e for e in detected if isinstance(e, enc.ExhaleEncoder)]
+            self.assertEqual(len(exhale_rows), 1)
+            self.assertEqual(exhale_rows[0].profile, "usac")
+        finally:
+            os.unlink(exhale_path)
+
+    def test_exhale_is_xhe_aac_however_it_is_found(self):
+        from argparse import Namespace
+        for args in (Namespace(exhale_bin="/bin/ls"), Namespace()):
+            with patch.object(enc, "probe_encoder_capability", side_effect=lambda e, **_: isinstance(e, enc.ExhaleEncoder)), \
+                 patch.object(enc, "probe_version", return_value=None), \
+                 patch.object(enc.shutil, "which", side_effect=lambda n: "/bin/ls" if n == "exhale" else None):
+                rows = [(e.tool_id, e.profile) for e in enc.detect_encoders(args)]
+            self.assertEqual([p for t, p in rows if "exhale" in t], ["usac"])
+            self.assertEqual(len(rows), 1)
+        self.assertEqual(enc.get_encoder_instance("exhale", binary_path="/bin/ls", profile="lc").profile, "usac")
+
+    def test_saved_exhale_rows_move_to_xhe_aac(self):
+        import json, tempfile
+        rows = [{"tool": "xHE-AAC (exhale) 1.2.2", "profile": "standard", "row_key": "exhale_1_2_2_standard"},
+                {"tool": "Opus", "profile": "standard", "row_key": "opus_standard"},
+                {"tool": "xHE-AAC (exhale)", "profile": "standard"}]
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(rows, f)
+            f.flush()
+            loaded = cd.load_all_saved_results([f.name])[0]
+        self.assertEqual([(r["profile"], r.get("row_key")) for r in loaded],
+                         [("usac", "exhale_1_2_2_usac"), ("standard", "opus_standard"), ("usac", None)])
+
+    def test_exhale_takes_the_preset_that_fits_the_clip(self):
+        exhale = enc.ExhaleEncoder("exhale", "/usr/bin/exhale")
+        average = exhale.preset_rates(2, 48000)
+        self.assertEqual(exhale.select_preset(64, 2, 48000)[0], "c")
+        for factor, target, expected in ((1.0, 64, "c"), (1.2, 64, "0"), (0.7, 64, "e"), (1.5, 40, "a")):
+            with patch.object(exhale, "measure_preset", lambda p, _: average[p] * factor):
+                self.assertEqual(exhale.preset_for_clip("clip.wav", target, 2, 48000), expected, (factor, target))
+        with patch.object(exhale, "measure_preset", return_value=None):
+            self.assertEqual(exhale.preset_for_clip("clip.wav", 64, 2, 48000), "c")
+
+    def test_faac_xhe_aac_is_mono_and_stereo_only(self):
+        for profile, supported in (("usac", False), ("lc", True)):
+            encoder = enc.FAACEncoder("FAAC", "/usr/bin/faac", "FAAC", profile=profile)
+            self.assertTrue(encoder.supports_scenario(64, 2, 48000)[0])
+            self.assertEqual(encoder.supports_scenario(448, 6, 44100)[0], supported)
 
     def test_get_encoder_instance_exhale(self):
         e1 = enc.get_encoder_instance("exhale", binary_path="/usr/bin/exhale")
@@ -117,11 +194,11 @@ class TestEncoders(unittest.TestCase):
     def test_generate_leaderboard_with_exhale_encoder(self):
         import tempfile
         import os
-        exhale_enc = enc.ExhaleEncoder("xHE-AAC (exhale)", "/usr/bin/exhale", tool_id="exhale", profile="standard")
+        exhale_enc = enc.ExhaleEncoder("exhale", "/usr/bin/exhale")
         encoders = [exhale_enc]
         results = [
             {
-                "tool": "xHE-AAC (exhale)", "profile": "standard", "row_key": "exhale_standard",
+                "tool": "exhale", "profile": "usac", "row_key": "exhale_usac",
                 "scenario": "48k_stereo_64k", "filename": "s1.wav", "duration": 0.5,
                 "audio_duration": 10.0, "size": 800, "actual_bitrate": 64.0,
                 "target_bitrate": 64, "decode_valid": True, "decode_error": "",
@@ -136,8 +213,9 @@ class TestEncoders(unittest.TestCase):
             with open(out_md) as f:
                 content = f.read()
 
-            self.assertIn("xHE-AAC (exhale)", content)
+            self.assertIn("| exhale |", content)
             self.assertIn("4.120", content)
+            self.assertIn("exhale has presets instead of bitrates.", content)
 
     def test_ittiam_aac_encoder_commands_and_support(self):
         enc_lc = enc.IttiamAACEncoder("Ittiam AAC 2.0", "/usr/bin/xaacenc", tool_id="xaac_enc", profile="lc")
@@ -156,6 +234,7 @@ class TestEncoders(unittest.TestCase):
         enc_usac = enc.IttiamAACEncoder("Ittiam AAC 2.0", "/usr/bin/xaacenc", tool_id="xaac_enc", profile="usac")
         cmd_usac = enc_usac.get_encode_cmd("in.wav", "out.m4a", 64, 2, 48000)
         self.assertEqual(cmd_usac, ["/usr/bin/xaacenc", "-ifile:in.wav", "-ofile:out.m4a", "-br:64000", "-aot:42"])
+        # Ittiam USAC rows route to xaacdec because FDK misdecodes them.
 
         # Channel support
         ok_2ch, _ = enc_lc.supports_scenario(128, 2, 48000)
@@ -220,6 +299,24 @@ class TestEncoders(unittest.TestCase):
         self.assertFalse(ok_v2_invalid)
         self.assertIn("16-48 kbps total", reason_v2)
 
+    def test_fdkenc_replaces_fdkaac_for_the_profiles_it_has(self):
+        def detect(profiles, banner, **asked):
+            args = SimpleNamespace(fdkenc_bin="/bin/ls", ffmpeg_bin="/nonexistent", **asked)
+            with patch.object(enc.shutil, "which", side_effect=lambda n: "/bin/ls" if n == "fdkaac" else None), \
+                 patch.object(enc, "probe_version", side_effect=lambda _b, _f, patterns: next(
+                     (m.group(1) for m in (re.search(p, banner) for p in patterns) if m), None)), \
+                 patch.object(enc, "probe_encoder_capability",
+                              side_effect=lambda e, *_, **_k: e.profile in profiles if isinstance(e, enc.FDKEncEncoder)
+                              else isinstance(e, enc.FDKAACEncoder)):
+                return [(e.name, e.profile) for e in enc.detect_encoders(args)]
+        every = ("lc", "he", "hev2", "usac")
+        new = "fdkenc (FDK AAC, AOSP 2026-08)"
+        self.assertEqual(detect(every, new), [("FDK AOSP 2026-08", p) for p in every])
+        self.assertEqual(len(detect(every, new, fdkaac_bin=["/bin/ls"])), 7)
+        # Builds from before it had the other profiles.
+        self.assertEqual(detect(("usac",), "fdkenc (1.1AOSP)"),
+                         [("FDK AAC", "usac")] + [("fdkaac", p) for p in ("lc", "he", "hev2")])
+
     def test_apple_probe_uses_scenario_format(self):
         apple = enc.AFConvertEncoder("Apple AAC", "/usr/bin/afconvert", profile="hev2")
         low = scenario_at(32000, 2, 16)
@@ -252,7 +349,7 @@ class TestEncoders(unittest.TestCase):
         kept = cd.reusable_encoder_results(rows, [apple], list(eligible), eligible)
         self.assertEqual(kept, [rows[2]])
 
-    def test_resume_retries_missing_mos(self):
+    def test_saved_rows_without_mos_are_run_again(self):
         apple = enc.AFConvertEncoder("Apple AAC", "/usr/bin/afconvert", profile="lc")
         speech = scenario_at(16000, 1, 20)
         eligible = {speech: [apple]}

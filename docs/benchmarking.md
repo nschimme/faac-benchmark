@@ -177,6 +177,23 @@ rates are not two points on one curve — so the leaderboard emits one charted
 section per family, and the A/B report groups its scenario table by family and
 adds a per-family MOS Δ rollup to the summary.
 
+### xHE-AAC scenarios
+
+libfaac AUTO never picks xHE-AAC, so the `*_xhe_*` scenarios name it in an
+`object_type` field and pass `--object-type`; no other scenario may.
+
+* They run only when the encoder is built with `-Dencoder-usac=true`; otherwise
+  they are skipped with a notice.
+* FAAD3 validates their streams (`--strict`), as FFmpeg drops xHE-AAC frames.
+* The A/B report gives them a section of their own, with MOS, MOS Δ, BD-rate and
+  speed. The headline averages leave them out, so those stay comparable with runs
+  that have no xHE-AAC. A clip that regresses still counts in the regressions
+  and fails the `mos` gate.
+* When only the candidate has xHE-AAC, the section shows MOS alone, and
+  the footprint gate is skipped.
+  Judge footprint on two builds without it.
+* `--scenarios xhe` selects them; a family name leaves them out.
+
 ## Filtering and sampling
 
 * `--scenarios a,b` — run only these scenarios. A **family** name works too

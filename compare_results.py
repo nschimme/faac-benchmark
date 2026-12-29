@@ -24,7 +24,8 @@ import os
 import argparse
 import re
 from collections import defaultdict
-from utils import (get_scenario_sort_key, scenario_family, scenario_families,
+from config import SCENARIOS
+from utils import (get_scenario_sort_key, names_xhe, object_type_arg, scenario_family, scenario_families,
                    family_label, format_scenario_rate)
 
 
@@ -112,8 +113,13 @@ def harness_sanity_errors(suites):
                 if not isinstance(cmd, list) or not _cmd_matches_rate_control(cmd, expected_rate):
                     errors.append(f"{name} {side} {key} argv disagrees with {expected_rate}")
                     break
-                if any(arg == "--object-type" or arg.startswith("--object-type=")
-                       for arg in cmd):
+                fixed = (SCENARIOS.get(clip.get("scenario")) or {}).get("object_type")
+                if fixed:
+                    if object_type_arg(cmd) != fixed:
+                        errors.append(f"{name} {side} {key} scenario argv lacks --object-type {fixed}")
+                        break
+                elif any(arg == "--object-type" or arg.startswith("--object-type=")
+                         for arg in cmd):
                     errors.append(f"{name} {side} {key} scenario argv sets --object-type")
                     break
             if (not _legacy_faac(results) and
@@ -356,6 +362,11 @@ def check_footprint(suite_results, base, cand):
     if b_fp != c_fp:
         add_gate(suite_results, "footprint", "skip",
                  f"toolchain differs: base {b_fp or 'unknown'} vs cand {c_fp or 'unknown'}")
+        return
+
+    if bool(base.get("xhe")) != bool(cand.get("xhe")):
+        add_gate(suite_results, "footprint", "skip",
+                 "only one of the builds has xHE-AAC; compare builds without it")
         return
 
     b_code = b_sec.get("text", 0) + b_sec.get("rodata", 0) + b_sec.get("data", 0)
@@ -766,6 +777,7 @@ def analyze_pair(base_file, cand_file):
         "significant_wins": [],
         "opportunities": [],
         "bit_exact_count": 0,
+        "comparable_cases": 0,
         "total_cases": 0,
         "all_cases": [],
         "worst_mos_drop": (0, "N/A"),
@@ -787,6 +799,8 @@ def analyze_pair(base_file, cand_file):
                 "vbr_bitrate_chg_sum": 0,
                 "vbr_bitrate_chg_count": 0,
                 "mos_deltas": [],
+                "cand_mos": [],
+                "cand_bitrate": [],
                 "count": 0}),
         "base_tp": base.get("throughput", {}),
         "cand_tp": cand.get("throughput", {}),
@@ -810,6 +824,11 @@ def analyze_pair(base_file, cand_file):
 
     if cand_m:
         suite_results["total_cases"] = len(cand_m)
+        # A scenario the baseline's encoder cannot run says nothing about consistency.
+        base_scenarios = {b.get("scenario") for b in base_m.values()}
+        suite_results["comparable_cases"] = sum(
+            1 for o in cand_m.values() if not is_xhe_scenario(o.get("scenario"))
+            or o.get("scenario") in base_scenarios)
         # Sort by dataset/bitrate, then filename. Precompute keys for performance.
         decorated = []
         for k, o in cand_m.items():
@@ -836,6 +855,14 @@ def analyze_pair(base_file, cand_file):
             o_bitrate = o.get("bitrate")
             o_target = o.get("bitrate_target")
 
+            # xHE-AAC has a section of its own. Its regressions count like any
+            # other, but the averages are AUTO's, comparable with older runs.
+            auto = not is_xhe_scenario(scenario)
+            if o_mos is not None:
+                suite_results["scenario_stats"][scenario]["cand_mos"].append(o_mos)
+            if o_bitrate:
+                suite_results["scenario_stats"][scenario]["cand_bitrate"].append(o_bitrate)
+
             acc = None
             bitrate_err = None
             b_bitrate = b.get("bitrate")
@@ -858,9 +885,10 @@ def analyze_pair(base_file, cand_file):
                 if o_bitrate is not None and o_target is not None and o_target > 0:
                     bitrate_err = (o_bitrate - o_target) / o_target * 100
                     acc = (1.0 - abs(o_bitrate - o_target) / o_target) * 100
-                    suite_results["bitrate_acc_sum"] += acc
-                    suite_results["bitrate_acc_count"] += 1
-                    suite_results["bitrate_bias_sum"] += bitrate_err
+                    if auto:
+                        suite_results["bitrate_acc_sum"] += acc
+                        suite_results["bitrate_acc_count"] += 1
+                        suite_results["bitrate_bias_sum"] += bitrate_err
                     suite_results["scenario_stats"][scenario]["bitrate_acc_sum"] += acc
                     suite_results["scenario_stats"][scenario]["bitrate_acc_count"] += 1
 
@@ -885,8 +913,9 @@ def analyze_pair(base_file, cand_file):
             b_ic = b.get("ic_err")
             if o_ic is not None and b_ic is not None:
                 ic_delta = b_ic - o_ic
-                suite_results["ic_delta_sum"] += ic_delta
-                suite_results["ic_count"] += 1
+                if auto:
+                    suite_results["ic_delta_sum"] += ic_delta
+                    suite_results["ic_count"] += 1
                 suite_results["scenario_stats"][scenario]["ic_delta_sum"] += ic_delta
                 suite_results["scenario_stats"][scenario]["ic_count"] += 1
                 if ic_delta < suite_results["worst_ic_regression"][0]:
@@ -914,13 +943,14 @@ def analyze_pair(base_file, cand_file):
             if o_mos is not None:
                 if b_mos is not None:
                     delta = o_mos - b_mos
-                    suite_results["mos_delta_sum"] += delta
-                    suite_results["mos_count"] += 1
                     suite_results["mos_deltas"].append(delta)
-                    if delta > 0.005:
-                        suite_results["clip_wins"] += 1
-                    elif delta < -0.005:
-                        suite_results["clip_losses"] += 1
+                    if auto:
+                        suite_results["mos_delta_sum"] += delta
+                        suite_results["mos_count"] += 1
+                        if delta > 0.005:
+                            suite_results["clip_wins"] += 1
+                        elif delta < -0.005:
+                            suite_results["clip_losses"] += 1
                     suite_results["scenario_stats"][scenario]["mos_delta_sum"] += delta
                     # Retained so a scenario mean can carry a CI and a sign
                     # count. A mean of +0.02 built from 49 consistent small
@@ -1033,18 +1063,20 @@ def analyze_pair(base_file, cand_file):
                  f"{n_crit} critical, {n_sig} past -0.10, {n_min} past -0.05")
     elif n_min:
         add_gate(suite_results, "mos", "warn", f"{n_min} clip(s) past -0.05")
-    elif suite_results["mos_count"]:
+    elif suite_results["mos_deltas"]:
         add_gate(suite_results, "mos", "pass",
-                 f"no clip past -0.05 over {suite_results['mos_count']} clips")
+                 f"no clip past -0.05 over {len(suite_results['mos_deltas'])} clips")
     else:
         add_gate(suite_results, "mos", "skip", "no MOS data in results")
 
     # Throughput
     base_tp = base.get("throughput", {})
     cand_tp = cand.get("throughput", {})
-    # Exclude "overall" to avoid double-counting in manual summation
-    total_base_t = sum(v for k, v in base_tp.items() if k != "overall")
-    total_cand_t = sum(v for k, v in cand_tp.items() if k != "overall")
+    # Signals of both sides only, without xHE-AAC, which is reported apart, and
+    # without "overall", which would count twice
+    shared_tp = [k for k in base_tp if k in cand_tp and k != "overall" and not k.endswith("_xhe")]
+    total_base_t = sum(base_tp[k] for k in shared_tp)
+    total_cand_t = sum(cand_tp[k] for k in shared_tp)
     if total_cand_t > 0 and total_base_t > 0:
         suite_results["tp_reduction"] = (1 - total_cand_t / total_base_t) * 100
     else:
@@ -1200,7 +1232,7 @@ def aggregate_suite_metrics(items):
     total_vbr_anomalies = []
     total_regressions = total_reg_critical = total_reg_significant = total_reg_minor = 0
     total_new_wins = total_significant_wins = 0
-    total_bit_exact = total_cases_all = 0
+    total_bit_exact = total_cases_all = total_comparable = 0
     worst_mos_drop = (0, "N/A")
     worst_bitrate_err = (0, "N/A")
     scenario_tp_deltas = []
@@ -1246,6 +1278,7 @@ def aggregate_suite_metrics(items):
         total_significant_wins += len(data["significant_wins"])
         total_bit_exact += data["bit_exact_count"]
         total_cases_all += data["total_cases"]
+        total_comparable += data["comparable_cases"]
 
         if data["worst_mos_drop"][0] < worst_mos_drop[0]:
             worst_mos_drop = data["worst_mos_drop"]
@@ -1268,7 +1301,7 @@ def aggregate_suite_metrics(items):
     avg_bitrate_acc = total_bitrate_acc_sum / total_bitrate_acc_count if total_bitrate_acc_count > 0 else 0
     avg_bitrate_bias = total_bitrate_bias_sum / total_bitrate_acc_count if total_bitrate_acc_count > 0 else 0
     avg_vbr_bitrate_chg = total_vbr_bitrate_chg_sum / total_vbr_bitrate_chg_count if total_vbr_bitrate_chg_count > 0 else 0
-    bit_exact_percent = (total_bit_exact / total_cases_all * 100) if total_cases_all > 0 else 0
+    bit_exact_percent = (total_bit_exact / total_comparable * 100) if total_comparable > 0 else 0
 
     worst_tp_scen, worst_tp_delta = (None, 0)
     if scenario_tp_deltas:
@@ -1294,6 +1327,7 @@ def aggregate_suite_metrics(items):
         "total_vbr_bitrate_chg_count": total_vbr_bitrate_chg_count,
         "vbr_anomalies": total_vbr_anomalies,
         "bit_exact_percent": bit_exact_percent,
+        "new_cases": total_cases_all - total_comparable,
         "total_regressions": total_regressions, "total_reg_critical": total_reg_critical,
         "total_reg_significant": total_reg_significant, "total_reg_minor": total_reg_minor,
         "total_new_wins": total_new_wins, "total_significant_wins": total_significant_wins,
@@ -1301,6 +1335,54 @@ def aggregate_suite_metrics(items):
         "worst_tp_scen": worst_tp_scen, "worst_tp_delta": worst_tp_delta,
         "tp_details_source": items,
     }
+
+
+def is_xhe_scenario(name):
+    return (SCENARIOS.get(name) or {}).get("object_type") == "xhe-aac"
+
+
+def render_xhe_section(suites, mos_label):
+    """The xHE-AAC scenarios on their own; empty when the run has none. Without
+    a baseline that can encode xHE-AAC there is still the score to show."""
+    lines = []
+    for mode in sorted({d.get("rate_control_mode", "abr") for d in suites}):
+        of_mode = [d for d in suites if d.get("rate_control_mode", "abr") == mode]
+        rows = defaultdict(lambda: defaultdict(list))
+        for data in of_mode:
+            for name, st in data["scenario_stats"].items():
+                if is_xhe_scenario(name):
+                    for k in ("cand_mos", "cand_bitrate", "mos_deltas"):
+                        rows[name][k] += st[k]
+        if not rows:
+            continue
+        lines.append(f"\n#### xHE-AAC ({mode.upper()})")
+        if not any(r["mos_deltas"] for r in rows.values()):
+            lines.append("_The baseline has no xHE-AAC scores, so there is nothing to compare with yet._\n")
+        lines.append(f"| Scenario | Clips | {mos_label} | {mos_label} Δ | 95% Conf. Interval | Bitrate |")
+        lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
+        mean = lambda v: sum(v) / len(v)
+        def row(label, clips, r, rate):
+            ci = bootstrap_mean_ci(r["mos_deltas"]) if r["mos_deltas"] else None
+            ci_str = f"[{ci['lo']:+.3f}, {ci['hi']:+.3f}]" if ci else "N/A"
+            lines.append(f"| {label} | {clips} | {f'{mean(r["cand_mos"]):.3f}' if r['cand_mos'] else 'N/A'} | "
+                         f"{f'{mean(r["mos_deltas"]):+.3f}' if r['mos_deltas'] else 'N/A'} | {ci_str} | {rate} |")
+        for name in sorted(rows, key=get_scenario_sort_key):
+            r = rows[name]
+            row(name, len(r["cand_mos"]), r, f"{mean(r['cand_bitrate']):.1f}k" if r["cand_bitrate"] else "N/A")
+        total = {k: [v for r in rows.values() for v in r[k]] for k in ("cand_mos", "mos_deltas")}
+        row("**All**", len(total["cand_mos"]), total, "")
+        extra = []
+        bd = [seg["stats"]["mean"] for d in of_mode for seg in d.get("bd_rate_segments", [])
+              if seg.get("stats") and names_xhe(seg.get("object_type"))]
+        if bd:
+            extra.append(f"BD-rate {mean(bd):+.2f}% (lower is better)")
+        speed = [(1 - d["cand_tp"][k] / t) * 100 for d in of_mode for k, t in d["base_tp"].items()
+                 if k.endswith("_xhe") and t > 0 and k in d["cand_tp"]]
+        if speed:
+            extra.append(f"speed {mean(speed):+.1f}%")
+        if extra:
+            lines.append("\n" + ", ".join(extra))
+    return lines
 
 
 def render_summary_table(metrics, mos_label, rc_mode, include_transients=True):
@@ -1340,6 +1422,8 @@ def render_summary_table(metrics, mos_label, rc_mode, include_transients=True):
     if metrics["bit_exact_percent"] == 100.0:
         consist_status += " (MD5 Match)"
     lines.append(f"| **Consistency** | {consist_status} |")
+    if metrics.get("new_cases"):
+        lines.append(f"| **New Cases** | {metrics['new_cases']} the baseline's encoder cannot run, not compared |")
 
     # High-SNR Throughput Summary
     tp_details_lc = []
@@ -1754,7 +1838,8 @@ def main():
     family_deltas = defaultdict(list)
     for suite_data in all_suite_data.values():
         for sc_name, sc_stats in suite_data["scenario_stats"].items():
-            family_deltas[scenario_family(sc_name)] += sc_stats.get("mos_deltas", [])
+            if not is_xhe_scenario(sc_name):
+                family_deltas[scenario_family(sc_name)] += sc_stats.get("mos_deltas", [])
 
     families_with_data = [f for f in scenario_families(family_deltas.keys())
                           if family_deltas[f]]
@@ -1786,6 +1871,8 @@ def main():
                 ci_str += " ✳"
             summary_lines.append(
                 f"| {family_label(fam)} | {mean:+.3f} | {ci_str} | {len(deltas)} |")
+
+    summary_lines.extend(render_xhe_section(list(all_suite_data.values()), mos_label))
 
     # Smart Adaptive Visibility: If a failure or regression exists, surface
     # regression details and failed gates directly in the top view!
@@ -1962,8 +2049,8 @@ def main():
                                     data['mos_count']):+.3f}" if data["mos_count"] > 0 else "N/A"
                 suite_bit_exact_percent = (
                     data["bit_exact_count"] /
-                    data["total_cases"] *
-                    100) if data["total_cases"] > 0 else 0
+                    data["comparable_cases"] *
+                    100) if data["comparable_cases"] > 0 else 0
 
                 report.append(f"\n#### {status_icon} {name}")
                 report.append(

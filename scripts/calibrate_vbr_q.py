@@ -55,12 +55,14 @@ def get_dur(path, cache={}):
     return d
 
 
-def avg_kbps_for_q(q, samples, tmp):
+def avg_kbps_for_q(q, samples, tmp, object_type=None):
     total_bits, total_dur = 0, 0
     faac_bin = shutil.which("faac") or "faac"
     base = [faac_bin]
     if is_faac_legacy(faac_bin):
         base.append("-w")
+    if object_type:
+        base += ["--object-type", object_type]
     for s in samples:
         # Input file goes last. (It used to be spliced in with insert(-3, ...),
         # which landed between "-o" and the output path, and -X is a raw-PCM
@@ -106,16 +108,16 @@ def calibrate(name, cfg, tmp):
     # Starts at 1, not 10: the lowest-rate scenarios (48k_stereo_16k) sit at
     # q < 10, and a grid that starts above them silently picks the floor.
     for q in sorted({1, 2, 3, 4, *range(5, 5001, 5)}):
-        err = abs(avg_kbps_for_q(q, samples, tmp) - target)
+        err = abs(avg_kbps_for_q(q, samples, tmp, cfg.get("object_type")) - target)
         if err < best_err:
             best_err, best_q = err, q
 
     for q in range(max(1, best_q - 5), best_q + 6):
-        err = abs(avg_kbps_for_q(q, samples, tmp) - target)
+        err = abs(avg_kbps_for_q(q, samples, tmp, cfg.get("object_type")) - target)
         if err < best_err:
             best_err, best_q = err, q
 
-    return best_q, avg_kbps_for_q(best_q, samples, tmp)
+    return best_q, avg_kbps_for_q(best_q, samples, tmp, cfg.get("object_type"))
 
 
 def main():

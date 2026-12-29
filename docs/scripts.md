@@ -21,6 +21,35 @@ evidence bundle](https://github.com/nschimme/faac/blob/tns-transient-pr/docs/tns
 using `--inputs`; this keeps TNS-specific inputs and evidence with the encoder
 change. TNS findings and the measured snapshot also live with FAAC #112.
 
+### `scripts/xhe_matched.py`
+
+Compares FAAC xHE-AAC with exhale at the same file size, as exhale has quality
+presets and no bitrate target.
+
+```bash
+python3 scripts/xhe_matched.py --faac build/frontend/faac --exhale ../exhale/bin/exhale \
+    --presets a,b,0,1,2,3 --clips 12 --speed
+```
+
+- FAAC is encoded again, up to three times, until its file is within 0.3% of exhale's.
+- Both are decoded with the same decoder (`--decoder fdk` or `apple`).
+- `--speed` measures CPU time, best of three.
+- `--clips-dir`, `--rate` and `--channels` select another corpus. Presets that
+  exhale does not offer at a rate are skipped.
+- exhale's results are kept in `output/xhe_matched_cache.json`.
+
+### xHE-AAC encoders and decoders
+
+| Codec | Encodes | Decodes | Note |
+|---|:---:|:---:|---|
+| FAAC | upcoming | upcoming | needs `-Dencoder-usac=true` |
+| FDK (`fdkenc`, `fdkdec`) | yes | yes | mono and stereo; scores all xHE-AAC rows |
+| Ittiam (`xaacenc`, `xaacdec`) | yes | yes | 64 and 96 kbps |
+| exhale | yes | no | has presets; each clip gets the one closest to the bitrate |
+| Apple (`afconvert`) | no | yes | |
+
+FFmpeg does not score xHE-AAC, as it drops frames that the others play.
+
 ## Per-clip / per-band diagnostics
 
 ### `scripts/compare_clips.py`
@@ -52,7 +81,14 @@ ladder; mono families (2 rungs) aren't covered and still use
 ```bash
 python3 scripts/bd_rate.py base.json cand.json
 python3 scripts/bd_rate.py base.json --self-check   # BD-rate of a run against itself; must report 0
+python3 scripts/bd_rate.py results.json --base-row 'faac_*_he' --cand-row 'faac_*_usac' --per-rung
 ```
+
+Also accepts `compare_codecs.py` list JSON via `--base-row` / `--cand-row`
+(`row_key` globs), `--scenarios a,b,c` to restrict the ladder window, and
+`--per-rung` for a per-scenario mean MOS / bitrate delta table. In list pair
+mode `bitrate` comes from `actual_bitrate` and both rows share one ladder
+label so cross-profile pairs (e.g. HE-v1 vs xHE-AAC) can be compared directly.
 
 ### `scripts/band_diag.py`
 
@@ -262,7 +298,7 @@ floor is -80 dB. Per-channel measurements use a shared global alignment for
 each recording. The value is diagnostic only: it is not an audibility score,
 does not measure attack timing, and does not affect MOS ranking. Standard A/B
 comparison summaries omit transient values; inspect raw per-clip results or
-the dedicated TNS evaluation evidence for event-level analysis. `N/A` means
+the dedicated TNS evaluation evidence for event-level analysis. `–` means
 there is no current scored value; result status and error details distinguish
 a valid empty measurement from a missing or failed one. Attenuation or
 high-frequency removal can reduce measured NPER without improving fidelity.
@@ -428,7 +464,7 @@ python3 scripts/corrupt_decode_check.py --decoder bin/helix-aac-dec \
 
 - All but FAAD2 and Helix need a FAAC checkout, for the MP4 reading and writing of `libfaam`.
 - The FDK builds do not use the system's `libfdk-aac`, so a package update cannot move scores.
-- `compare_codecs.py` still encodes with `fdkaac`, not with `fdkenc`.
+- `compare_codecs.py` encodes with `fdkenc` if it is built, else with `fdkaac`.
 
 ## Decoder timing protocol
 

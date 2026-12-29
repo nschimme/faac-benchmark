@@ -58,4 +58,7 @@ gcc -O2 -DFDK_AOSP_DATE="\"$AOSP_AAC_DATE\"" -c "$SCRIPT_DIR/fdkdec/fdkdec.c" -o
 g++ -o "$TARGET_BIN" "$FDK_AOSP_DIR/fdkdec.o" "$FAAM_LIB" "$LIB_DEC" -lm >&2
 
 chmod +x "$TARGET_BIN"
+# utils.fdkdec_stale compares this with the sources.
+cat "$SCRIPT_DIR/fdkdec/fdkdec.c" "$SCRIPT_DIR/build_fdkdec.sh" "$SCRIPT_DIR/aosp_aac.sh" |
+    python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' > "$TARGET_BIN.src"
 echo "$TARGET_BIN"

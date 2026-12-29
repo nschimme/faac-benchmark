@@ -23,7 +23,7 @@ def metric(values=None):
     }
 
 
-class CompareResumeBackfillTests(unittest.TestCase):
+class CompareBackfillTests(unittest.TestCase):
     def test_export_omits_stale_post_onset(self):
         from scripts.tns_evaluation import post_onset_fields
 
@@ -83,6 +83,8 @@ class CompareResumeBackfillTests(unittest.TestCase):
                 return True
             with mock.patch.object(compare_codecs, "get_audio_info", return_value=(48000, 2)), \
                  mock.patch.object(compare_codecs, "wav_conv", side_effect=convert_audio) as convert, \
+                 mock.patch.object(compare_codecs, "wav_conv_for",
+                                   side_effect=lambda _, *a, **k: compare_codecs.wav_conv(*a, **k)), \
                  mock.patch.object(compare_codecs.transient, "pre_echo_metrics", return_value=metric([2.5])) as score, \
                  mock.patch.object(compare_codecs, "measure_peak_ram") as encode, \
                  mock.patch.object(compare_codecs.phase2_mos, "score_wav_pair") as mos:

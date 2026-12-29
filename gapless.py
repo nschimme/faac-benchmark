@@ -42,7 +42,7 @@ import soundfile as sf
 from codec_bench.decoders import default_faad3_path
 from phase2_mos import get_sample_info
 from config import SCENARIOS
-from utils import MAX_LAG_S, scenario_channels, scenario_rate, wav_conv
+from utils import MAX_LAG_S, names_xhe, scenario_channels, scenario_rate, wav_conv
 
 MAX_STREAMS = 100       # deterministic stride over the matrix; each costs one decode
 SEARCH_S = 3            # seconds of audio the lag is measured on
@@ -174,10 +174,12 @@ def config_lag(per_channel):
 
 
 def profile_kind(path, faad):
-    """"LC", "HE1" or "HE2", as FAAD3 reports the stream's profile."""
+    """"LC", "HE1", "HE2" or "XHE", as FAAD3 reports the stream's profile."""
     proc = subprocess.run([faad, "-i", path], capture_output=True, text=True, timeout=60)
     for line in (proc.stdout + proc.stderr).splitlines():
         if "Profile" in line:
+            if "USAC" in line:
+                return "XHE"
             if "v2" in line or "PS" in line:
                 return "HE2"
             return "HE1" if ("HE" in line or "SBR" in line) else "LC"
@@ -192,6 +194,8 @@ def object_kind(object_type):
     if not object_type:
         return None
     text = str(object_type)
+    if names_xhe(text):
+        return "XHE"
     return "HE2" if "v2" in text else ("HE1" if text.startswith("HE") else "LC")
 
 

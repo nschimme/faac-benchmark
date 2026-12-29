@@ -97,6 +97,8 @@ def measure(faac_bin, cfg, samples, rate_control, tmp):
         cmd = [faac_bin]
         if is_faac_legacy(faac_bin):
             cmd.append("-w")
+        if cfg.get("object_type"):
+            cmd.extend(["--object-type", cfg["object_type"]])
         if rate_control == "vbr":
             cmd.extend(["-q", str(cfg["vbr_q"])])
         else:

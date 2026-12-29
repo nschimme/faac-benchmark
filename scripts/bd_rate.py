@@ -39,6 +39,7 @@ every rung cannot come out worse; the same ladder scores -1.87%.
 """
 
 import argparse
+import fnmatch
 import json
 import os
 import sys
@@ -367,26 +368,180 @@ def format_report(analysis, top=5):
     return "\n".join(lines)
 
 
+def _select_list_rows(rows, row_glob, scenarios=None, object_type_override=None):
+    """Convert compare_codecs list JSON records to a matrix dict for one row_key.
+
+    Returns (matrix, matched_row_keys).
+    """
+    matched = sorted({r.get("row_key") for r in rows
+                      if r.get("row_key") and fnmatch.fnmatch(r["row_key"], row_glob)})
+    scen_set = set(scenarios) if scenarios else None
+    matrix = {}
+    for rec in rows:
+        rk = rec.get("row_key")
+        if not rk or rk not in matched:
+            continue
+        scen = rec.get("scenario")
+        fn = rec.get("filename")
+        if not scen or not fn:
+            continue
+        if scen_set is not None and scen not in scen_set:
+            continue
+        mapped = dict(rec)
+        if "bitrate" not in mapped and mapped.get("actual_bitrate") is not None:
+            mapped["bitrate"] = mapped["actual_bitrate"]
+        if "bitrate_target" not in mapped and mapped.get("target_bitrate") is not None:
+            mapped["bitrate_target"] = mapped["target_bitrate"]
+        if object_type_override is not None:
+            mapped["object_type"] = object_type_override
+        elif not mapped.get("object_type") and mapped.get("profile"):
+            mapped["object_type"] = mapped["profile"]
+        matrix[f"{scen}::{fn}"] = mapped
+    return matrix, matched
+
+
+def _filter_matrix_scenarios(matrix, scenarios):
+    if not scenarios:
+        return matrix
+    scen_set = set(scenarios)
+    return {k: v for k, v in matrix.items() if v.get("scenario") in scen_set}
+
+
+def format_per_rung(base_matrix, cand_matrix, scenarios=None):
+    """Format a per-scenario mean MOS / bitrate delta table."""
+    base_by_scen = index_by_scenario(base_matrix)
+    cand_by_scen = index_by_scenario(cand_matrix)
+    shared = set(base_by_scen) & set(cand_by_scen)
+    if scenarios:
+        shared &= set(scenarios)
+    ordered = sorted(shared, key=lambda s: _scenario_target(s, base_by_scen[s].values()))
+    if not ordered:
+        return "### Per-rung comparison\n\n- no shared scenarios"
+
+    lines = [
+        "### Per-rung comparison",
+        "",
+        "| scenario | n | base MOS | cand MOS | delta | cand>=base | base kbps | cand kbps |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for s in ordered:
+        common = sorted(set(base_by_scen[s]) & set(cand_by_scen[s]))
+        b_mos, c_mos, b_br, c_br = [], [], [], []
+        non_neg = 0
+        for fn in common:
+            br = base_by_scen[s][fn]
+            cr = cand_by_scen[s][fn]
+            if br.get("decode_error") or cr.get("decode_error"):
+                continue
+            bm, cm = br.get("mos"), cr.get("mos")
+            if bm is None or cm is None:
+                continue
+            b_mos.append(float(bm))
+            c_mos.append(float(cm))
+            if cm >= bm:
+                non_neg += 1
+            if br.get("bitrate") is not None:
+                b_br.append(float(br["bitrate"]))
+            if cr.get("bitrate") is not None:
+                c_br.append(float(cr["bitrate"]))
+        if not b_mos:
+            lines.append(f"| {s} | 0 | - | - | - | - | - | - |")
+            continue
+        bm_avg = sum(b_mos) / len(b_mos)
+        cm_avg = sum(c_mos) / len(c_mos)
+        bb_avg = sum(b_br) / len(b_br) if b_br else 0.0
+        cb_avg = sum(c_br) / len(c_br) if c_br else 0.0
+        lines.append(
+            f"| {s} | {len(b_mos)} | {bm_avg:.3f} | {cm_avg:.3f} | "
+            f"{cm_avg - bm_avg:+.3f} | {non_neg}/{len(b_mos)} | {bb_avg:.2f} | {cb_avg:.2f} |"
+        )
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Bjontegaard-delta rate between two benchmark result JSONs.")
     parser.add_argument("base", help="Baseline result JSON")
     parser.add_argument("cand", nargs="?",
-                        help="Candidate result JSON (omit for --self-check)")
+                        help="Candidate result JSON (omit for --self-check or same-file --base-row/--cand-row)")
     parser.add_argument("--self-check", action="store_true",
                         help="BD-rate of the baseline against itself; must be 0")
     parser.add_argument("--min-rungs", type=int, default=MIN_RUNGS,
                         help=f"Rungs a ladder needs to be fitted (default {MIN_RUNGS})")
     parser.add_argument("--top", type=int, default=5,
                         help="Best/worst clips to list per segment")
+    parser.add_argument("--base-row", help="row_key glob for baseline rows in compare_codecs list JSON")
+    parser.add_argument("--cand-row", help="row_key glob for candidate rows in compare_codecs list JSON")
+    parser.add_argument("--scenarios", help="Comma-separated list of scenarios to include")
+    parser.add_argument("--per-rung", action="store_true",
+                        help="Print per-scenario mean MOS, delta, wins and mean actual bitrate")
     args = parser.parse_args()
 
     from utils import load_results
 
-    base = (load_results(args.base) or {}).get("matrix", {})
+    scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()] if args.scenarios else None
+    base_raw = load_results(args.base)
+
+    if isinstance(base_raw, list):
+        if args.self_check:
+            if args.base_row:
+                base, matched = _select_list_rows(base_raw, args.base_row, scenarios=scenarios)
+                if len(matched) != 1:
+                    sys.stderr.write(f"--base-row {args.base_row!r} matched {len(matched)} row_key(s): {matched}\n")
+                    return 2
+                worst, out = self_check(base, args.min_rungs)
+                print(format_report(out, args.top))
+            else:
+                row_keys = sorted({r.get("row_key") for r in base_raw if r.get("row_key")})
+                worst = 0.0
+                for rk in row_keys:
+                    mat, _ = _select_list_rows(base_raw, rk, scenarios=scenarios)
+                    w, _ = self_check(mat, args.min_rungs)
+                    worst = max(worst, w)
+                    print(f"Row {rk}: max |BD-rate| = {w:.6f}%")
+            print(f"\nSelf-check: max |BD-rate| = {worst:.6f}%")
+            if worst > 1e-6:
+                sys.stderr.write("Self-check FAILED: a run must score 0 against itself\n")
+                return 1
+            return 0
+
+        if not args.base_row or not args.cand_row:
+            parser.error("compare_codecs list JSON requires --base-row and --cand-row (or --self-check)")
+
+        cand_raw = load_results(args.cand) if args.cand else base_raw
+        if not isinstance(cand_raw, list):
+            sys.stderr.write(f"Expected compare_codecs list JSON in {args.cand}\n")
+            return 2
+
+        base, b_matched = _select_list_rows(base_raw, args.base_row, scenarios=scenarios,
+                                            object_type_override="pair")
+        cand, c_matched = _select_list_rows(cand_raw, args.cand_row, scenarios=scenarios,
+                                            object_type_override="pair")
+        if len(b_matched) != 1:
+            sys.stderr.write(f"--base-row {args.base_row!r} matched {len(b_matched)} row_key(s): {b_matched}\n")
+            return 2
+        if len(c_matched) != 1:
+            sys.stderr.write(f"--cand-row {args.cand_row!r} matched {len(c_matched)} row_key(s): {c_matched}\n")
+            return 2
+
+        analysis = analyze(base, cand, args.min_rungs)
+        analysis["notes"].insert(
+            0,
+            f"List JSON pair mode: base={b_matched[0]}, cand={c_matched[0]}; "
+            "mapped bitrate <- actual_bitrate and set shared object_type='pair' "
+            "so cross-profile pairs fit one ladder."
+        )
+        print(format_report(analysis, args.top))
+        if args.per_rung:
+            print()
+            print(format_per_rung(base, cand, scenarios=scenarios))
+        return 0
+
+    base = (base_raw or {}).get("matrix", {})
     if not base:
         sys.stderr.write(f"No matrix in {args.base}\n")
         return 2
+    base = _filter_matrix_scenarios(base, scenarios)
 
     if args.self_check:
         worst, out = self_check(base, args.min_rungs)
@@ -404,8 +559,12 @@ def main():
     if not cand:
         sys.stderr.write(f"No matrix in {args.cand}\n")
         return 2
+    cand = _filter_matrix_scenarios(cand, scenarios)
 
     print(format_report(analyze(base, cand, args.min_rungs), args.top))
+    if args.per_rung:
+        print()
+        print(format_per_rung(base, cand, scenarios=scenarios))
     return 0
 
 

@@ -1,5 +1,6 @@
 """Unit tests — no ViSQOL needed, fast."""
 
+import json
 import os
 import subprocess
 import sys
@@ -145,15 +146,120 @@ class TestEncodeCommandSanity(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             validate_faac_cmd(["faac", "-b", "64"], "cbr")
 
+    def test_only_scenarios_that_name_an_object_type_set_it(self):
+        from phase1_encode import validate_faac_cmd
+        cmd = ["faac", "-b", "32", "--object-type", "xhe-aac", "in.wav"]
+        validate_faac_cmd(cmd, "abr", object_type="xhe-aac")
+        for bad, object_type in ((cmd, None), (["faac", "-b", "32", "in.wav"], "xhe-aac"),
+                                 (["faac", "-b", "32", "--object-type", "lc", "in.wav"], "xhe-aac")):
+            with self.assertRaises(RuntimeError):
+                validate_faac_cmd(bad, "abr", object_type=object_type)
+
     def test_throughput_object_type_validates(self):
         from phase1_encode import validate_faac_cmd
         validate_faac_cmd(["faac", "-b", "128", "--object-type", "lc"],
                           "abr", "_lc")
         validate_faac_cmd(["faac", "-q", "50", "--object-type", "he-aac-v1"],
                           "vbr", "_he")
+        validate_faac_cmd(["faac", "-b", "32", "--object-type", "xhe-aac"],
+                          "abr", "_xhe")
         with self.assertRaises(RuntimeError):
             validate_faac_cmd(["faac", "-b", "32", "--object-type", "lc"],
                               "abr", "_he")
+
+
+class TestXHEScenarios(unittest.TestCase):
+    def test_an_encoder_without_xhe_skips_them_and_records_that(self):
+        from unittest.mock import patch
+        import phase1_encode
+        for capable in (False, True):
+            with patch.object(phase1_encode, "probe_encoder_capability", return_value=capable), \
+                 patch.object(phase1_encode, "EXTERNAL_DATA_DIR", "/nonexistent"), \
+                 patch.object(phase1_encode, "get_encoder_instance") as inst, \
+                 patch("builtins.print") as out:
+                with patch("codec_bench.encoders.is_faac_legacy", return_value=False):
+                    inst.return_value = phase1_encode.FAACEncoder("FAAC", "faac", profile="auto")
+                data = phase1_encode.run_benchmark("x", scenarios="44k1_stereo_xhe_32k", faad_bin="faad")
+            said = " ".join(str(c.args[0]) for c in out.call_args_list if c.args)
+            self.assertEqual(data["xhe"], capable)
+            self.assertEqual("built without xHE-AAC, skipping" in said, not capable)
+
+    def test_the_encode_names_the_object_type_and_faad_validates_it(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import phase1_encode
+        with patch("codec_bench.encoders.is_faac_legacy", return_value=False):
+            enc = phase1_encode.FAACEncoder("FAAC", "faac", profile="auto")
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(phase1_encode, "OUTPUT_DIR", td), \
+             patch.object(phase1_encode, "measure_peak_ram") as run, \
+             patch.object(phase1_encode, "get_audio_es_bytes", return_value=4000), \
+             patch.object(phase1_encode, "ffmpeg_probe", return_value=1.0), \
+             patch.object(phase1_encode, "decode_validate", return_value=(True, "")) as ffmpeg, \
+             patch.object(phase1_encode, "decode_validate_faad", return_value=(False, "bad frame")) as faad:
+            def encode(cmd, **_):
+                open(cmd[cmd.index("-o") + 1], "wb").close()
+                return SimpleNamespace(stderr=b"Object type: xHE-AAC (USAC) (MPEG-4) + TNS\n"), 1.0, 1
+            run.side_effect = encode
+            for name in ("44k1_stereo_xhe_32k", "44k1_stereo_128k"):
+                _, row = phase1_encode.process_sample(enc, name, phase1_encode.SCENARIOS[name], "a.wav", td, "p",
+                                                      {}, faad="/ci/faad")
+                fixed = "xhe" in name
+                self.assertEqual("--object-type" in row["cmd"], fixed)
+                self.assertEqual(row["cmd"][-1], "a.wav")
+                self.assertEqual(row["decode_error"], "bad frame" if fixed else None)
+        self.assertEqual((ffmpeg.call_count, faad.call_count), (1, 1))
+        self.assertEqual(faad.call_args.args[1], "/ci/faad")
+
+    def test_a_baseline_without_xhe_does_not_count_against_the_candidate(self):
+        import compare_results
+        def clip(scenario, md5):
+            return {"scenario": scenario, "filename": "a.wav", "mos": 4.0, "size": 10, "md5": md5}
+        base = {"matrix": {"l": clip("44k1_stereo_128k", "a")}, "throughput": {"s_lc": 100},
+                "lib_sections": {"text": 100000}, "xhe": False}
+        cand = {"matrix": {"l": clip("44k1_stereo_128k", "a"), "x": clip("44k1_stereo_xhe_32k", "b")},
+                "throughput": {"s_lc": 100, "s_xhe": 900}, "lib_sections": {"text": 200000}, "xhe": True}
+        with tempfile.TemporaryDirectory() as td:
+            paths = []
+            for name, data in (("base", base), ("cand", cand)):
+                paths.append(os.path.join(td, name))
+                with open(paths[-1], "w") as f:
+                    json.dump(data, f)
+            res = compare_results.analyze_pair(*paths)
+        self.assertEqual((res["bit_exact_count"], res["comparable_cases"], res["total_cases"]), (1, 1, 2))
+        self.assertEqual(res["tp_reduction"], 0)
+        section = "\n".join(compare_results.render_xhe_section([res], "MOS"))
+        self.assertIn("nothing to compare with yet", section)
+        self.assertIn("| 44k1_stereo_xhe_32k | 1 | 4.000 | N/A |", section)
+        self.assertNotIn("44k1_stereo_128k", section)
+        gates = {g["name"]: g["status"] for g in res["gates"]}
+        self.assertEqual(gates["footprint"], "skip")
+
+    def test_xhe_regressions_gate_but_leave_the_headline_average_alone(self):
+        import compare_results
+        def side(xhe_mos, tp):
+            clip = lambda s, mos: {"scenario": s, "filename": "a.wav", "mos": mos, "size": 10, "md5": str(mos),
+                                   "thresh": 2.0, "bitrate": 32.0, "bitrate_target": 32}
+            return {"matrix": {"l": clip("44k1_stereo_128k", 4.5), "x": clip("44k1_stereo_xhe_32k", xhe_mos)},
+                    "throughput": {"s_lc": 100, "s_xhe": tp}, "xhe": True}
+        with tempfile.TemporaryDirectory() as td:
+            paths = []
+            for name, data in (("base", side(4.0, 100)), ("cand", side(3.5, 200))):
+                paths.append(os.path.join(td, name))
+                with open(paths[-1], "w") as f:
+                    json.dump(data, f)
+            res = compare_results.analyze_pair(*paths)
+        self.assertEqual((res["mos_delta_sum"], res["mos_count"], res["tp_reduction"]), (0, 1, 0))
+        self.assertTrue(res["has_regression"])
+        section = "\n".join(compare_results.render_xhe_section([res], "MOS"))
+        self.assertIn("| **All** | 1 | 3.500 | -0.500 |", section)
+        self.assertIn("speed -100.0%", section)
+
+    def test_a_family_leaves_them_out_and_xhe_selects_them(self):
+        from config import SCENARIOS
+        from utils import expand_scenario_list
+        self.assertFalse(any("xhe" in n for n in expand_scenario_list("44k1_stereo,24k_mono")))
+        self.assertEqual(set(expand_scenario_list("xhe")), {n for n, c in SCENARIOS.items() if c.get("object_type")})
 
 
 class TestSpeechBatchDecoder(unittest.TestCase):
@@ -175,6 +281,37 @@ class TestSpeechBatchDecoder(unittest.TestCase):
         self.assertEqual(decode.call_args.args[:2], (decoder, "a.m4a"))
 
 
+class TestFdkdecPath(unittest.TestCase):
+    def test_a_stale_binary_is_not_used_unless_it_was_asked_for(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import utils
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "bin"))
+            os.makedirs(os.path.join(td, "scripts", "fdkdec"))
+            binary, source = os.path.join(td, "bin", "fdkdec"), os.path.join(td, "scripts", "fdkdec", "fdkdec.c")
+            scripts = [os.path.join(td, "scripts", n) for n in ("build_fdkdec.sh", "aosp_aac.sh")]
+            for path in (binary, source, *scripts):
+                with open(path, "w") as f:
+                    f.write("v2")
+            failed = SimpleNamespace(returncode=1, stderr="error: no libfdk-aac", stdout="")
+            with patch.object(utils, "__file__", os.path.join(td, "utils.py")), \
+                 patch.object(utils.subprocess, "run", return_value=failed) as build, \
+                 patch.dict(os.environ):
+                os.environ.pop("FDKDEC_BIN", None)
+                self.assertIsNone(utils.get_fdkdec_path())
+                self.assertEqual(build.call_count, 1)
+                with open(binary + ".src", "w") as f:
+                    f.write(utils.hashlib.sha256(b"v2" * 3).hexdigest() + "\n")
+                self.assertEqual(utils.get_fdkdec_path(), binary)
+                self.assertEqual(build.call_count, 1)
+                with open(scripts[0], "w") as f:
+                    f.write("v3")
+                self.assertIsNone(utils.get_fdkdec_path())
+                os.environ["FDKDEC_BIN"] = "/opt/fdkdec"
+                self.assertEqual(utils.get_fdkdec_path(), "/opt/fdkdec")
+
+
 class TestHarnessSanity(unittest.TestCase):
     def _result(self, rate, scenario="48k_stereo_32k", md5="a", object_type="HE-AAC"):
         cmd = ["faac", "-q", "50"] if rate == "vbr" else ["faac", "-b", "32"]
@@ -190,6 +327,13 @@ class TestHarnessSanity(unittest.TestCase):
         vbr = self._result("vbr", md5="vbr")
         self.assertEqual(harness_sanity_errors({
             "amd64_abr_gate": (abr, abr), "amd64_vbr_gate": (vbr, vbr)}), [])
+
+    def test_an_xhe_scenario_must_name_its_object_type(self):
+        from compare_results import harness_sanity_errors
+        run = self._result("abr", scenario="44k1_stereo_xhe_32k", object_type="USAC")
+        self.assertTrue(any("lacks --object-type" in e for e in harness_sanity_errors({"amd64_abr_gate": (run, run)})))
+        run["matrix"]["clip"]["cmd"] += ["--object-type", "xhe-aac", "a.wav"]
+        self.assertEqual(harness_sanity_errors({"amd64_abr_gate": (run, run)}), [])
 
     def test_rate_control_or_argv_mismatch_fails(self):
         from compare_results import harness_sanity_errors
@@ -414,7 +558,8 @@ class TestExpandScenarioList(unittest.TestCase):
         # BD-rate ladder needs a 4th point, and that must not break expansion.
         from config import SCENARIOS
         from utils import get_scenario_sort_key, scenario_family
-        members = sorted((n for n in SCENARIOS if scenario_family(n) == "44k1_stereo"),
+        members = sorted((n for n in SCENARIOS
+                          if scenario_family(n) == "44k1_stereo"),
                          key=get_scenario_sort_key)
         self.assertEqual(self.expand("44k1_stereo"), members)
         self.assertTrue(set(members) >= {"44k1_stereo_64k", "44k1_stereo_128k",
@@ -2007,10 +2152,11 @@ class GaplessProbeTests(unittest.TestCase):
         import gapless
         from unittest import mock
         for line, kind in (("  Profile:   AAC-LC", "LC"), ("  Profile:   HE-AAC v1 (AAC-LC + SBR)", "HE1"),
-                           ("  Profile:   HE-AAC v2 (AAC-LC + SBR + PS)", "HE2")):
+                           ("  Profile:   HE-AAC v2 (AAC-LC + SBR + PS)", "HE2"),
+                           ("  Profile:   xHE-AAC (USAC)", "XHE")):
             with mock.patch.object(gapless.subprocess, "run", return_value=mock.Mock(stdout=line + "\n", stderr="")):
                 self.assertEqual(gapless.profile_kind("x.m4a", "faad"), kind)
-        for name, kind in (("Low Complexity", "LC"), ("HE-AAC v1", "HE1"), ("HE-AAC v2", "HE2"), (None, None), ("", None)):
+        for name, kind in (("Low Complexity", "LC"), ("HE-AAC v1", "HE1"), ("HE-AAC v2", "HE2"), ("USAC", "XHE"), ("xHE-AAC", "XHE"), (None, None), ("", None)):
             self.assertEqual(gapless.object_kind(name), kind)
 
     def test_the_probe_uses_the_given_encoder_not_the_stored_command(self):
