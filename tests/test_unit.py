@@ -264,16 +264,13 @@ class TestScenarioMatrix(unittest.TestCase):
                 self.assertEqual(cfg["channels"], 1, f"{name} scores stereo in speech mode")
 
     def test_he_heuristic_covers_the_lowest_scenario(self):
-        # use_he_aac gates which encoders the leaderboard runs. Its floor used
-        # to be 10 kbps/channel, which would have silently skipped every HE
-        # entry on the 8 kbps/channel scenario and compared LC only.
-        from compare_codecs import use_he_aac
+        # A floor would silently skip the HE entries there and compare LC only.
+        from codec_bench.encoders import Encoder
         lowest = min(self.SCENARIOS.values(),
                      key=lambda c: c["bitrate"] / c["channels"])
         if lowest["rate"] >= 32000:
-            self.assertTrue(
-                use_he_aac(lowest["bitrate"], lowest["channels"], lowest["rate"]),
-                "the lowest per-channel scenario falls below use_he_aac's floor")
+            self.assertTrue(Encoder("x", "x", "x", "he").supports_scenario(
+                lowest["bitrate"], lowest["channels"], lowest["rate"])[0])
 
     def test_pending_upstream_entries_are_real_scenarios(self):
         # A stale exemption silently suppresses a genuine failure.

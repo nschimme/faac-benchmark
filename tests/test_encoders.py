@@ -25,13 +25,6 @@ class TestEncoders(unittest.TestCase):
         self.assertEqual(enc.profile_label("hev2"), "HE-v2")
         self.assertEqual(enc.profile_label("standard"), "Other codecs")
 
-    def test_heuristics(self):
-        self.assertTrue(enc.use_he_aac(20, 2, 44100))
-        self.assertFalse(enc.use_he_aac(128, 2, 44100))
-
-        self.assertTrue(enc.use_he_v2_aac(16, 2, 44100))
-        self.assertFalse(enc.use_he_v2_aac(16, 1, 44100))
-
     def test_channel_support_51(self):
         lame = enc.LameEncoder("LAME", "/usr/bin/lame")
         ok_2ch, _ = lame.supports_scenario(128, 2, 44100)
@@ -237,6 +230,14 @@ class TestEncoders(unittest.TestCase):
         self.assertEqual(eligible[low], [])
         self.assertEqual(eligible[high], [])
         probe.assert_called_once_with(apple, 16, 2, 32000)
+
+    def test_he_is_not_asked_for_more_than_the_format_holds(self):
+        for profile, channels, rate, most in (("he", 2, 48000, 288), ("hev2", 2, 48000, 144), ("hev2", 2, 32000, 96),
+                                              ("he", 6, 48000, 864)):
+            encoder = enc.Encoder("x", "x", "x", profile)
+            self.assertTrue(encoder.supports_scenario(most, channels, rate)[0])
+            self.assertFalse(encoder.supports_scenario(most + 1, channels, rate)[0])
+        self.assertTrue(enc.Encoder("x", "x", "x", "lc").supports_scenario(448, 2, 48000)[0])
 
     def test_old_apple_failures_are_not_reused(self):
         apple = enc.AFConvertEncoder("Apple AAC", "/usr/bin/afconvert", profile="he")

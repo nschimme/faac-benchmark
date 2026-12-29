@@ -10,7 +10,7 @@
 
 from codec_bench.encoders import (
     PROFILE_LABELS, profile_label, encoder_row_key, row_key,
-    use_he_aac, use_he_v2_aac, Encoder, FAACEncoder, FFmpegEncoder,
+    Encoder, FAACEncoder, FFmpegEncoder,
     FDKAACEncoder, AACEncEncoder, FalabaacEncoder, AFConvertEncoder,
     OpusEncoder, LameEncoder, ExhaleEncoder, IttiamAACEncoder, probe_faac_version, probe_encoder_capability,
     get_encoder_instance, detect_encoders

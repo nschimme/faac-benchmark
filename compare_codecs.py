@@ -71,7 +71,7 @@ from config import SCENARIOS, CORPORA, FAMILY_ORDER, GATE_CLIPS, GATE_FALLBACK_N
 # Re-export everything from codec_bench package for 100% backward compatibility
 from codec_bench import (
     PROFILE_LABELS, profile_label, encoder_row_key, decoder_row_key, row_key,
-    use_he_aac, use_he_v2_aac, Encoder, FAACEncoder, FFmpegEncoder,
+    Encoder, FAACEncoder, FFmpegEncoder,
     FDKAACEncoder, AACEncEncoder, FalabaacEncoder, AFConvertEncoder,
     OpusEncoder, LameEncoder, probe_faac_version, probe_encoder_capability,
     detect_encoders, Decoder, FAADDecoder, FFmpegDecoder, AFConvertDecoder,

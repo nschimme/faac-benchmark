@@ -37,19 +37,12 @@ def encoder_row_key(encoder):
 
 row_key = encoder_row_key
 
-def use_he_aac(bitrate_kbps, channels, sample_rate):
-    """Heuristic for when HE-AAC v1 is selected for standard AAC encoders."""
-    if sample_rate < 32000:
-        return False
-    bitrate_per_ch = bitrate_kbps / max(1, channels)
-    return 8 <= bitrate_per_ch <= 48
-
-def use_he_v2_aac(bitrate_kbps, channels, sample_rate):
-    """Heuristic for when HE-AAC v2 (Parametric Stereo) is selected."""
-    if channels < 2 or sample_rate < 32000:
-        return False
-    bitrate_per_ch = bitrate_kbps / max(1, channels)
-    return 6 <= bitrate_per_ch <= 20
+def profile_max_kbps(profile, channels, sample_rate):
+    """What the format can hold: 6144 bits per frame of 1024 samples and coded channel.
+    SBR halves the rate of the frames, and parametric stereo codes one channel."""
+    if profile not in ("he", "hev2"):
+        return None
+    return 6144 * (1 if profile == "hev2" else channels) * (sample_rate / 2) / 1024 / 1000
 
 
 class Encoder:
@@ -94,6 +87,9 @@ class Encoder:
             return False, f"sample rate {sample_rate} Hz < 32 kHz required for SBR ({profile_label(self.profile)})"
         if self.profile == "hev2" and channels != 2:
             return False, f"HE-v2 (Parametric Stereo) requires exactly 2 channels (got {channels})"
+        limit = profile_max_kbps(self.profile, channels, sample_rate)
+        if limit and bitrate_kbps > limit:
+            return False, f"{profile_label(self.profile)} holds at most {limit:.0f} kbps here (got {bitrate_kbps})"
         return True, ""
 
     def get_encode_cmd(self, input_path, output_path, bitrate_kbps, channels, sample_rate):
