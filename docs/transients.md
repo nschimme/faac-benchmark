@@ -20,8 +20,8 @@ JSON rows contain `post_onset_residual_db` and `post_onset_metric_version`
 position corresponds to the same NPER event. A `null` denotes an incomplete
 12-50 ms window or zero reference energy and is excluded from the signed
 mean; it does not change NPER's event coverage. An empty list means no scored
-events. Missing or stale fields are unavailable, not perfect scores. Resume
-and Phase 3 backfill both metrics together. The leaderboard adds the residual
+events. Missing or stale fields are unavailable, not perfect scores. Passing
+saved results to `compare_codecs.py` and Phase 3 backfill both metrics together. The leaderboard adds the residual
 column only to its existing collapsed pre-echo diagnostic when the field is
 present. Neither metric changes MOS ranking or adds a CI gate.
 

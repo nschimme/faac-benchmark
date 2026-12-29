@@ -186,14 +186,14 @@ NUMBA_CACHE_DIR=/tmp/faac-benchmark-numba \
 
 ### Backfill saved results
 
-For a complete `compare_codecs.py` matrix, resume with MOS and stereo skipped
-to backfill versioned pre-echo from the recorded AAC and reference paths. This
+For a complete `compare_codecs.py` matrix, pass the saved results with MOS and
+stereo skipped to backfill versioned pre-echo from the recorded AAC and reference paths. This
 does not encode or recompute MOS, stereo, or attack-centroid values. Use a
-complete matrix so resume does not schedule missing encodes.
+complete matrix, or the missing rows are encoded.
 
 ```bash
 NUMBA_CACHE_DIR=/tmp/faac-benchmark-numba \
-  python compare_codecs.py --mode encoder --resume \
+  python compare_codecs.py results/faac-transients.json --mode encoder \
   --skip-mos --skip-stereo \
   --faac-bin ../faac/build/frontend/faac \
   --faac-lib ../faac/build/libfaac/libfaac.3.dylib \
@@ -438,7 +438,7 @@ all available cores). Use `--speed-workers 1` for an isolated timing pass and
 use median latency after a separate warmup; results retain the minimum and every
 raw latency in `speed_timing`. Reports label concurrent timing, which includes
 contention. Old result files remain readable using their minimum latency.
-The dedicated speed pass is remeasured even with `--resume`; quality results
+The dedicated speed pass is remeasured even for saved results; quality results
 can be reused, but cached baseline timing is not mixed with fresh candidate timing.
 
 For loader-setting executable wrappers, supply explicit `--baseline-lib`,

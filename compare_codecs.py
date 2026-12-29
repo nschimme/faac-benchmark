@@ -10,6 +10,7 @@
 
 import os
 import queue
+import re
 import sys
 import json
 import time
@@ -37,6 +38,10 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
 os.environ["NUMEXPR_NUM_THREADS"] = "1"
+
+# Bitstreams whose reference decodes are on disk together, about 3 MB each.
+DECODER_BATCH = 1000
+
 
 def init_worker():
     """Initializes worker process with single-threaded constraints and CPU core affinity pinning."""
@@ -69,6 +74,7 @@ import transient
 from config import SCENARIOS, CORPORA, FAMILY_ORDER, GATE_CLIPS, GATE_FALLBACK_N
 
 # Re-export everything from codec_bench package for 100% backward compatibility
+from codec_bench.score_cache import ScoreCache
 from codec_bench import (
     PROFILE_LABELS, profile_label, encoder_row_key, decoder_row_key, row_key,
     Encoder, FAACEncoder, FFmpegEncoder,
@@ -278,7 +284,8 @@ def refresh_pre_echo_results(rows, external_data_dir, saved_jsons=(), output_dir
     return updated
 
 
-def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_dir, skip_mos=False, skip_stereo=False, skip_transient=False, ref_cache_dir=None, conformance_dir=None):
+def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_dir, skip_mos=False, skip_stereo=False, skip_transient=False, ref_cache_dir=None,
+                         score_cache=None):
     """Executes single encoder task in worker thread with colocated metric evaluation."""
     input_path = os.path.join(data_dir, sample)
     sample_rate, channels = get_audio_info(input_path)
@@ -294,6 +301,9 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
     cmd = encoder.get_encode_cmd(input_path, output_path, bitrate_kbps, channels, sample_rate)
 
     try:
+        # A leftover file could be scored in place of a failed encode.
+        if os.path.exists(output_path):
+            os.remove(output_path)
         res, duration, peak_ram_kb = measure_peak_ram(cmd, env=encoder.get_run_env() or None)
 
         if res.returncode != 0:
@@ -351,17 +361,18 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
         mos_val = None
         ic_err_val = None
         centroid_deltas = None
+        cached = None
+        provenance = {}
         pre_echo_fields = (_pre_echo_error_fields("decode or reference unavailable")
                            if not skip_transient else {})
 
         with tempfile.TemporaryDirectory() as td:
             decoded_wav = os.path.join(td, "decoded.wav")
-            # Decode once, natively, into the same disk cache the decoder
-            # phase's conformance check reads later (keyed by output_path's
-            # hash) instead of decoding this bitstream again per decoder
-            # under test. The scenario-rate copy used for MOS/stereo/transient
-            # below is then a cheap WAV->WAV resample of that cached decode.
-            native_ref_wav = get_conformance_ref_wav(output_path, conformance_dir or ref_cache_dir) if ref_cache_dir else None
+            # Decode once, natively: the score cache looks the audio up, and the
+            # scenario-rate copy used for MOS/stereo/transient below is a cheap
+            # WAV->WAV resample of it. Not kept for the decoder phase, as the
+            # decodes of a full run take more than 100 GB.
+            native_ref_wav = get_conformance_ref_wav(output_path, td) if ref_cache_dir else None
             if native_ref_wav:
                 decode_ok = wav_conv(native_ref_wav, decoded_wav, rate=sample_rate, channels=channels)
             else:
@@ -369,7 +380,19 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
             if decode_ok:
                 valid, decode_err = decode_validate(output_path)
 
-                if valid:
+                score_key = None
+                if valid and score_cache and native_ref_wav:
+                    score_key = score_cache.key(
+                        "encoder", input_path, native_ref_wav, rate=sample_rate, channels=channels,
+                        mode=cfg.get("mode", "audio"), scorer_rate=cfg.get("rate"),
+                        skip=[skip_mos, skip_stereo, skip_transient])
+                    cached = score_cache.get(score_key)
+                if cached:
+                    mos_val, ic_err_val = cached.pop("mos"), cached.pop("ic_err")
+                    centroid_deltas = cached.pop("attack_centroid_ms")
+                    provenance = {k: cached.pop(k) for k in ("scored_by_commit", "score_reused")}
+                    pre_echo_fields = cached
+                elif valid:
                     ref_wav = get_cached_ref_wav(ref_cache_dir or td, input_path, sample_rate, channels) if ref_cache_dir else None
                     if not ref_wav:
                         ref_wav = os.path.join(td, "ref_conv.wav")
@@ -398,6 +421,14 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
                                 pre_echo_fields = _pre_echo_fields(r_data, c_data, r_sr)
                             except Exception as exc:
                                 pre_echo_fields = _pre_echo_error_fields(exc)
+
+                    # A score that failed is tried again by the next run.
+                    if score_key and ((skip_mos or mos_val is not None)
+                                      and (skip_stereo or channels < 2 or ic_err_val is not None)
+                                      and "pre_echo_error" not in pre_echo_fields):
+                        kept = score_cache.put(score_key, {"mos": mos_val, "ic_err": ic_err_val,
+                                                           "attack_centroid_ms": centroid_deltas, **pre_echo_fields})
+                        provenance = {k: kept[k] for k in ("scored_by_commit", "score_reused")}
             else:
                 valid, decode_err = False, "Decode failed (wav_conv)"
 
@@ -424,6 +455,7 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
             "ic_err": ic_err_val,
             "attack_centroid_ms": centroid_deltas,
             **pre_echo_fields,
+            **provenance,
             "aac_path": output_path if valid else None,
             "ref_path": input_path,
             "input_sig": input_signature(input_path),
@@ -459,6 +491,41 @@ def process_encoder_task(encoder, scenario_name, cfg, sample, data_dir, output_d
         }
 
 
+def remove_abandoned_conformance_dirs(output_dir):
+    """A run that is killed cannot remove its own, which holds gigabytes."""
+    if os.name == "nt":
+        return  # os.kill(pid, 0) would end the process there
+    for name in os.listdir(output_dir):
+        m = re.fullmatch(r"conformance_(\d+)_.*", name)
+        if not m:
+            continue
+        try:
+            os.kill(int(m.group(1)), 0)
+        except ProcessLookupError:
+            shutil.rmtree(os.path.join(output_dir, name), ignore_errors=True)
+        except OSError:
+            pass  # another user's process: alive
+
+
+def decoder_batches(bitstreams, decoders, conformance_dir, size=DECODER_BATCH):
+    """Yields (bitstreams, decoder). Every decoder takes a batch before the next one
+    starts, so that the reference decodes they share can be deleted in between."""
+    for start in range(0, len(bitstreams), size):
+        for decoder in decoders:
+            yield bitstreams[start:start + size], decoder
+        for name in os.listdir(conformance_dir):
+            # Not "._x.wav", which macOS keeps on exFAT and removes with x.wav.
+            if name.endswith(".wav") and not name.startswith("."):
+                os.remove(os.path.join(conformance_dir, name))
+
+
+def print_reuse(kind, rows):
+    reused = sum(1 for r in rows if r.get("score_reused"))
+    scored = sum(1 for r in rows if r.get("score_reused") is False)
+    if reused or scored:
+        print(f"==> {kind.capitalize()} scores: {reused} reused for unchanged audio, {scored} computed")
+
+
 def auto_detect_saved_json_files(explicit_results_json):
     """Auto-detects saved JSON result files in the current working directory and results/."""
     json_paths = []
@@ -488,7 +555,8 @@ def auto_detect_saved_json_files(explicit_results_json):
 def saved_result_paths(args, run_encoders=True):
     if args.saved_jsons:
         return args.saved_jsons
-    if args.resume or not run_encoders:
+    # Without encoders to run, the bitstreams of an earlier run are the input.
+    if not run_encoders:
         return auto_detect_saved_json_files(args.results_json)
     return []
 
@@ -724,7 +792,8 @@ def main():
     parser.add_argument("--skip-stereo", action="store_true", help="Skip inter-channel coherence calculation")
     parser.add_argument("--skip-transient", action="store_true", help="Skip attack-centroid and pre-echo transient measurements")
     parser.add_argument("--skip-graphs", action="store_true", help="Skip generating Mermaid xychart-beta plots")
-    parser.add_argument("--resume", action="store_true", help="Reuse saved results; default is a fresh run")
+    parser.add_argument("--no-score-cache", action="store_true",
+                        help="Score everything again instead of reusing the scores of audio that did not change")
     parser.add_argument("--iterations", type=int, default=1,
                         help="Repeat each decode this many times (output discarded) for mean/std latency, xRT, MB/s (default: 1 = single timed decode only)")
     parser.add_argument("--speed-iterations", type=int, default=5,
@@ -755,12 +824,14 @@ def main():
     external_data_dir = os.environ.get("EXTERNAL_DATA_DIR") or os.path.join(SCRIPT_DIR, "data", "external")
     output_dir = os.path.join(SCRIPT_DIR, "output")
     os.makedirs(output_dir, exist_ok=True)
-    # The ffmpeg conformance references (one WAV per bitstream) are only reused
+    # The conformance references (one WAV per bitstream) are only reused
     # within a run, and a path-keyed copy outliving a re-encode would score the
     # new bitstream against the old decode, so they live in a run-scoped dir.
-    conformance_dir = tempfile.mkdtemp(prefix="conformance_", dir=output_dir)
+    remove_abandoned_conformance_dirs(output_dir)
+    conformance_dir = tempfile.mkdtemp(prefix=f"conformance_{os.getpid()}_", dir=output_dir)
     atexit.register(shutil.rmtree, conformance_dir, ignore_errors=True)
     stale_clips = set()
+    score_cache = ScoreCache(os.path.join(output_dir, "score_cache"), reuse=not args.no_score_cache)
 
     if args.scenarios:
         scenario_list = expand_scenario_list(args.scenarios)
@@ -843,7 +914,7 @@ def main():
             with WorkerPool(max_workers=num_cpus, initializer=init_worker) as executor:
                 futures = [executor.submit(process_encoder_task, enc, s_name, cfg, sample, d_dir, output_dir,
                                           args.skip_mos, args.skip_stereo, args.skip_transient, ref_cache_dir,
-                                          conformance_dir)
+                                          score_cache)
                            for enc, s_name, cfg, sample, d_dir in tasks]
 
                 for future in concurrent.futures.as_completed(futures):
@@ -854,6 +925,7 @@ def main():
                         status_mark = "OK" if res["decode_valid"] else "FAIL"
                         print(f"  [{completed}/{total_tasks}] {res['tool']} ({profile_label(res['profile'])}) | {res['scenario']} | {res['filename']} -> {status_mark}")
 
+            print_reuse("encoder", encoder_results[-completed:])
             with open(args.results_json, "w") as f:
                 json.dump(encoder_results, f, indent=2)
         elif encoders:
@@ -892,7 +964,7 @@ def main():
             with WorkerPool(max_workers=num_cpus, initializer=init_worker) as executor:
                 futures = [executor.submit(process_encoder_task, enc, s_name, cfg, sample, d_dir, output_dir,
                                           args.skip_mos, args.skip_stereo, args.skip_transient, ref_cache_dir,
-                                          conformance_dir)
+                                          score_cache)
                            for enc, s_name, cfg, sample, d_dir in tasks]
 
                 for future in concurrent.futures.as_completed(futures):
@@ -917,7 +989,7 @@ def main():
             encoder_results, external_data_dir, candidate_jsons, output_dir,
             skip_transient=args.skip_transient)
         if refreshed:
-            # Persist upgrades even when resume had no missing encode tasks.
+            # Persist upgrades even when the saved results left nothing to encode.
             with open(args.results_json, "w") as f:
                 json.dump(encoder_results, f, indent=2)
             print(f"==> Added/refreshed pre-echo metric for {refreshed} saved rows.")
@@ -971,6 +1043,7 @@ def main():
         if loaded_rob:
             decoder_robustness_results.extend(drop_stale_clip_rows(loaded_rob, stale_clips))
 
+        n_loaded = len(decoder_results)
         existing_dec_keys = {(r.get("tool"), r.get("encoder_row_key"), r.get("scenario"), r.get("filename")) for r in decoder_results if r.get("decode_valid") is not None}
         existing_rob_keys = {(r.get("tool"), r.get("encoder_row_key"), r.get("scenario"), r.get("filename")) for r in decoder_robustness_results if r.get("passed") is not None}
 
@@ -979,9 +1052,9 @@ def main():
             print(f"\n>>> Running Decoder Benchmarks across {total_dec_tasks} bitstreams x {len(decoders)} decoders...")
 
             with WorkerPool(max_workers=num_cpus, initializer=init_worker) as executor:
-                for decoder in decoders:
+                for batch, decoder in decoder_batches(valid_encoder_bitstreams, decoders, conformance_dir):
                     dec_tasks = []
-                    for item in valid_encoder_bitstreams:
+                    for item in batch:
                         dec_key = (decoder.name, item.get("row_key"), item.get("scenario"), item.get("filename"))
                         if dec_key in existing_dec_keys:
                             continue
@@ -1029,7 +1102,7 @@ def main():
                         completed_dec = 0
                         futures = [executor.submit(process_decoder_task, decoder, item, output_dir, args.skip_mos, ref_cache_dir,
                                                    args.iterations if (args.gate or id(item) in sampled_ids) else 1, args.keep_decodes,
-                                                   conformance_dir)
+                                                   conformance_dir, score_cache)
                                    for item in dec_tasks]
                         for future in concurrent.futures.as_completed(futures):
                             res = future.result()
@@ -1046,8 +1119,9 @@ def main():
                     else:
                         print(f"  Decoder tasks for {decoder.name} satisfied from cache/reuse.")
 
+            print_reuse("decoder", decoder_results[n_loaded:])
             # Checkpoint before the (long, fragile) timing pass so a crash there
-            # cannot discard the decode/MOS work; --resume reloads this file.
+            # cannot discard the decode/MOS work; the results file given again reloads it.
             save_decoder_results(args.results_json, decoder_results, decoder_robustness_results)
 
             if args.speed_iterations == 0:
@@ -1129,7 +1203,7 @@ def main():
                 n_inherited = sum(1 for r in decoder_results if r.get("mos_source") == "inherited")
                 n_scored = sum(1 for r in decoder_results if r.get("mos_source") == "scored")
                 n_mismatch = sum(1 for r in decoder_results if r.get("mos_source") == "duration_mismatch")
-                print(f"\n>>> MOS: {n_inherited} inherited from the encoder phase's ffmpeg-decode score "
+                print(f"\n>>> MOS: {n_inherited} inherited from the encoder phase's score "
                       f"(conformance SNR >= {CONFORMANCE_SNR_FLOOR_DB:.0f} dB), {n_scored} scored directly"
                       f"{f', {n_mismatch} duration mismatch (MOS 1.0)' if n_mismatch else ''}")
 

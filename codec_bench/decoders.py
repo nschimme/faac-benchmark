@@ -827,8 +827,13 @@ def _remove_stale(path):
             pass
 
 
+DECODE_SCORE_FIELDS = ("snr_db", "ic_err", "conformance_snr_db", "alignment_delay_ms",
+                       "gapless_offset_samples", "gapless_length_delta", "mos", "mos_source",
+                       "duration_mismatch")
+
+
 def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cache_dir=None, iterations=1, keep_decodes=False,
-                         conformance_dir=None):
+                         conformance_dir=None, score_cache=None):
     aac_path = res_item.get("aac_path")
     ref_path = res_item.get("ref_path")
     scenario_name = res_item["scenario"]
@@ -941,6 +946,7 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
         dec_channels = None
         mono_downmix = False
         speed_stats = None
+        provenance = {}
 
         if valid:
             try:
@@ -956,7 +962,23 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
             if v_channels >= 2 and dec_channels == 1:
                 mono_downmix = True
 
+            encoder_mos = res_item.get("mos")
+            ffmpeg_ref_wav = score_key = cached = None
             if ref_path and os.path.exists(ref_path):
+                ffmpeg_ref_wav = get_conformance_ref_wav(aac_path, conformance_dir or ref_cache_dir)
+                if score_cache:
+                    score_key = score_cache.key(
+                        "decoder", ref_path, output_path, ffmpeg_ref_wav, rate=v_rate, channels=v_channels,
+                        mode=mode_str, skip_mos=skip_mos, encoder_mos=encoder_mos,
+                        is_reference=decoder.tool_id == "ffmpeg_aac")
+                    cached = score_cache.get(score_key)
+
+            if cached:
+                (snr_db, ic_err_val, conformance_snr_db, alignment_delay_ms,
+                 gapless_offset_samples, gapless_length_delta, mos_val, mos_source,
+                 mismatch_durations) = (cached[k] for k in DECODE_SCORE_FIELDS)
+                provenance = {k: cached[k] for k in ("scored_by_commit", "score_reused")}
+            elif ref_path and os.path.exists(ref_path):
                 # Codec-quality SNR vs the uncompressed source (includes the
                 # encoder's own lossy error, not just decoder bugs).
                 snr_db = compute_snr(ref_path, output_path)
@@ -994,7 +1016,6 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                 # the encoder phase, or here on first use) and reused by
                 # every decoder under test in this run rather than
                 # re-decoded per decoder.
-                ffmpeg_ref_wav = get_conformance_ref_wav(aac_path, conformance_dir or ref_cache_dir)
                 base_lag, base_lag_ms = (None, None)
                 if ffmpeg_ref_wav:
                     # The reference decode's own offset vs the original is
@@ -1008,10 +1029,10 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                 if decoder.tool_id == "ffmpeg_aac":
                     conformance_snr_db = "ref"
                     gapless_offset_samples, alignment_delay_ms = base_lag, base_lag_ms
-                    if not skip_mos and res_item.get("mos") is not None:
+                    if not skip_mos and encoder_mos is not None:
                         # This *is* the ffmpeg decode the encoder phase already
                         # scored -- reuse that MOS instead of re-scoring it.
-                        mos_val, mos_source = res_item.get("mos"), "inherited"
+                        mos_val, mos_source = encoder_mos, "inherited"
                 else:
                     rel_lag, rel_lag_ms = (None, None)
                     if ffmpeg_ref_wav:
@@ -1025,12 +1046,13 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                     if not skip_mos:
                         inherit_ok = (isinstance(conformance_snr_db, (int, float))
                                       and conformance_snr_db >= CONFORMANCE_SNR_FLOOR_DB
-                                      and res_item.get("mos") is not None)
+                                      and encoder_mos is not None
+                                      and durations_match(ffmpeg_ref_wav, output_path))
                         if inherit_ok:
                             # Perceptually identical to the ffmpeg decode
                             # already scored in the encoder phase -- reuse
                             # its MOS instead of launching a fresh scorer.
-                            mos_val, mos_source = res_item.get("mos"), "inherited"
+                            mos_val, mos_source = encoder_mos, "inherited"
                         else:
                             mos_source = "scored"
                             try:
@@ -1058,6 +1080,13 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
                                         mos_val, _backend = phase2_mos.score_wav_pair(ref_wav, dec_wav, mode_str=mode_str)
                             except Exception as e:
                                 print(f"Decoder MOS calculation failed for {scenario_name}/{sample}: {e}")
+
+                if score_key and ffmpeg_ref_wav and (skip_mos or mos_val is not None):
+                    kept = score_cache.put(score_key, dict(zip(DECODE_SCORE_FIELDS, (
+                        snr_db, ic_err_val, conformance_snr_db, alignment_delay_ms,
+                        gapless_offset_samples, gapless_length_delta, mos_val, mos_source,
+                        mismatch_durations))))
+                    provenance = {k: kept[k] for k in ("scored_by_commit", "score_reused")}
 
         audio_duration = ffmpeg_probe(ref_path) if ref_path else None
 
@@ -1093,6 +1122,7 @@ def process_decoder_task(decoder, res_item, output_dir, skip_mos=False, ref_cach
             "speed_std_ms": speed_stats["std_ms"] if speed_stats else None,
             "speed_xrt": speed_stats["xrt"] if speed_stats else None,
             "speed_mbps": speed_stats["mbps"] if speed_stats else None,
+            **provenance,
         }
 
         return result

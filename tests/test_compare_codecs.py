@@ -8,6 +8,7 @@ import unittest
 import tempfile
 import json
 import shutil
+import subprocess
 from argparse import Namespace
 from unittest.mock import patch
 from subprocess import CompletedProcess
@@ -22,15 +23,15 @@ from config import SCENARIOS, GATE_CLIPS
 from tests.helpers import scenario_at
 
 class TestCompareDecoders(unittest.TestCase):
-    def test_saved_results_require_resume(self):
-        args = Namespace(saved_jsons=[], resume=False, results_json="comparison_results.json")
+    def test_saved_results_are_only_searched_for_without_encoders(self):
+        args = Namespace(saved_jsons=[], results_json="comparison_results.json")
         self.assertEqual(cd.saved_result_paths(args), [])
         args.saved_jsons = ["prior.json"]
         self.assertEqual(cd.saved_result_paths(args), ["prior.json"])
         args.saved_jsons = []
-        args.resume = True
         with patch.object(cd, "auto_detect_saved_json_files", return_value=["old.json"]):
-            self.assertEqual(cd.saved_result_paths(args), ["old.json"])
+            self.assertEqual(cd.saved_result_paths(args), [])
+            self.assertEqual(cd.saved_result_paths(args, run_encoders=False), ["old.json"])
 
     def test_gate_filter_uses_speech_clips_and_falls_back(self):
         speech = scenario_at(16000, 1, 20)
@@ -231,8 +232,36 @@ class TestCompareDecoders(unittest.TestCase):
                 self.assertIn("## 🔊 Decoder Leaderboard", text)
                 self.assertIn("FAAD", text)
 
+class TestConformanceDecodes(unittest.TestCase):
+    @staticmethod
+    def names(path):
+        return sorted(n for n in os.listdir(path) if not n.startswith("."))
+
+    def test_they_are_deleted_once_every_decoder_has_used_them(self):
+        with tempfile.TemporaryDirectory() as td:
+            seen = []
+            for batch, decoder in cd.decoder_batches(["a", "b", "c"], ["x", "y"], td, size=2):
+                seen.append(("".join(batch), decoder, self.names(td)))
+                for name in batch:
+                    for ext in (".wav", ".json"):
+                        open(os.path.join(td, name + ext), "w").close()
+            self.assertEqual(seen, [("ab", "x", []), ("ab", "y", ["a.json", "a.wav", "b.json", "b.wav"]),
+                                    ("c", "x", ["a.json", "b.json"]),
+                                    ("c", "y", ["a.json", "b.json", "c.json", "c.wav"])])
+            self.assertEqual(self.names(td), ["a.json", "b.json", "c.json"])
+
+    def test_only_the_folders_of_dead_runs_are_removed(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        with tempfile.TemporaryDirectory() as td:
+            for name in (f"conformance_{dead.pid}_x", f"conformance_{os.getpid()}_x", "conformance_old", "ref_cache"):
+                os.mkdir(os.path.join(td, name))
+            cd.remove_abandoned_conformance_dirs(td)
+            self.assertEqual(self.names(td), sorted([f"conformance_{os.getpid()}_x", "conformance_old", "ref_cache"]))
+
+
 class TestStaleInputRows(unittest.TestCase):
-    """--resume must not reuse rows for a clip replaced under the same name."""
+    """Saved results must not supply rows for a clip replaced under the same name."""
 
     def setUp(self):
         from tests.helpers import write_wav

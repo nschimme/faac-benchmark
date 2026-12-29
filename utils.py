@@ -1110,7 +1110,7 @@ def wav_conv(input_path, output_path, rate=None, channels=None):
 
 def input_signature(path):
     """Content fingerprint of an input clip (size + SHA-256 prefix), recorded on
-    result rows so a resumed run can tell a clip was replaced under its name."""
+    result rows so a later run can tell a clip was replaced under its name."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):

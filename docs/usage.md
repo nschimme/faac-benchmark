@@ -125,11 +125,33 @@ Benchmark `faac` and `faad` against other available AAC encoders (FDK-AAC, FFmpe
 python3 compare_codecs.py [saved_results.json ...] [options]
 ```
 
-`compare_codecs.py` runs fresh by default. Use `--resume` to discover saved JSON runs from `results/` and the current working directory, or pass saved result paths explicitly. It retries failed or incomplete encoder rows and excludes combinations the current capability check rejects. Decoder-only mode reads saved encoder results because it needs their bitstreams.
+Every run is a full run; to repeat one, or to finish one that was interrupted, run the same command again. Scores are kept in `output/score_cache`, so it is quick:
+
+- Every encode and decode still runs, so speed and memory are always fresh and
+  measured under the same load. Only the scoring is skipped, and only when the
+  audio, the source clip and the scenario settings are the same.
+- A change to the harness code that scores, to the scorers or to FFmpeg starts
+  over. Changes to reports, documentation, encoder lists or scenarios do not.
+- Each row records the harness commit that scored it (`scored_by_commit`) and
+  whether the score was reused (`score_reused`).
+- The directory may be deleted at any time.
+
+Decoded audio is deleted as the run goes on, so a full run needs about 5 GB for
+temporary files, besides the encodes it leaves in `output/`.
+
+To merge results, for example from another machine, pass the saved JSON files:
+
+- Their valid rows are taken over without running them, speed figures included.
+  Failed or incomplete rows run again, and combinations the encoder no longer
+  supports are left out.
+- Rows match by encoder name and version, scenario and clip. A binary rebuilt
+  under the same version is not noticed.
+- `--mode decoder` needs the bitstreams of an earlier run. Without a file it
+  looks for saved results in `results/` and the current directory.
 
 Options:
 - `--mode encoder|decoder|both`: Benchmarking mode (default: `both`).
-- `--resume`: Reuse cached comparison results when available.
+- `--no-score-cache`: Score everything again (see above).
 - `--gate`: Use the small fixed gate subset (recommended for quick checks).
 - `--skip-mos`: Skip perceptual quality (MOS) calculation.
 - `--faac-bin`, `--fdkaac-bin`, `--ffmpeg-bin`, `--faad-bin`, `--afconvert-bin`: Manual paths to encoder/decoder binaries.
