@@ -1447,16 +1447,16 @@ class TestCompareEncodersLeaderboard(unittest.TestCase):
 
             self.assertIn("# AAC Encoder Leaderboard", content)
             self.assertIn("### Overall Encoder Rankings", content)
-            self.assertIn("## Per-Scenario Breakdown & Visualizations", content)
+            self.assertIn("## Results by Sample Rate", content)
             self.assertIn("xychart-beta", content)
-            self.assertIn("#### Per-Scenario Average MOS", content)
-            self.assertIn("#### Per-Scenario 1st Percentile MOS", content)
-            self.assertIn("#### LC Profile", content)
-            self.assertIn("#### HE-v1 Profile", content)
-            self.assertIn("#### HE-v2 Profile", content)
+            self.assertIn("#### Average MOS", content)
+            self.assertIn("#### 1st Percentile MOS", content)
+            self.assertIn("**LC**", content)
+            self.assertIn("**HE-v1**", content)
+            self.assertIn("**HE-v2**", content)
             self.assertIn("Peak RAM", content)
-            self.assertIn("### BD-Rate Relative Efficiency", content)
-            self.assertNotIn("BD-rate evaluation skipped due to error", content)
+            self.assertIn("(BD-Rate)", content)
+            self.assertNotIn("BD-rate analysis unavailable", content)
 
     def test_leaderboard_title_and_standard_profile_with_non_aac(self):
         from compare_codecs import generate_leaderboard, Encoder, OpusEncoder, LameEncoder
@@ -1505,7 +1505,7 @@ class TestCompareEncodersLeaderboard(unittest.TestCase):
                 content = f.read()
 
             self.assertIn("# Audio Encoder Leaderboard", content)
-            self.assertIn("#### Standard Profile", content)
+            self.assertIn("**Other codecs**", content)
             self.assertIn("Opus", content)
             self.assertIn("LAME", content)
 

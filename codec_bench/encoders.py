@@ -22,10 +22,14 @@ from utils import (ffmpeg_aac_footprint, get_binary_size, get_elf_section_sizes,
                    guess_lib_version_from_path, is_system_library, flatten_arg_list,
                    probe_version, make_unique_name_and_id, hosted_codec_ver)
 
-PROFILE_LABELS = {"lc": "LC", "he": "HE-v1", "hev2": "HE-v2", "standard": "Standard", "xhe": "xHE-AAC", "usac": "xHE-AAC"}
+PROFILE_LABELS = {"lc": "LC", "he": "HE-v1", "hev2": "HE-v2", "standard": "Other codecs", "xhe": "xHE-AAC", "usac": "xHE-AAC"}
 
 def profile_label(profile):
     return PROFILE_LABELS.get(profile, profile.upper())
+
+def profile_heading(profile):
+    # Opus and MP3 have no AAC profile to name.
+    return profile_label(profile) if profile == "standard" else f"{profile_label(profile)} Profile"
 
 def encoder_row_key(encoder):
     """Stable identity key for an (encoder_tool, profile) combination."""

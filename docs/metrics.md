@@ -11,6 +11,7 @@ Perceptual quality is measured on a **1.0 to 5.0 Mean Opinion Score (MOS)** scal
 ### Overall Ranking Floor: 1st Percentile MOS ($P_1$) / 99% Floor MOS
 - **1st Percentile MOS ($P_1$)**: The score threshold that **99% of tested audio clips equal or exceed**.
 - **Why $P_1$ beats Worst MOS**: Absolute Minimum/Worst MOS is a single-sample metric ($N=1$) vulnerable to anomalous test sample artifacts or single-file flukes. $P_1$ filters out single-file outliers while accurately measuring the encoder's true quality floor on difficult audio.
+- **Skipped clips**: A clip that others encoded and an encoder did not counts as 1.0, so leaving out hard scenarios cannot raise its rank.
 
 ### Interpretation Guide
 - **Scale**: 1.0 (Bad) to 5.0 (Imperceptible / Transparent).
@@ -69,7 +70,7 @@ Percussive attacks can expose two distinct errors: energy may arrive too early b
 
 Raw per-event values are signed: positive values indicate excess decoded pre-onset energy; negative values can reflect attenuation. The leaderboard clamps each event to `max(0, dB)` before pooling, so attenuation cannot cancel excess elsewhere. It shows only the mean positive excess per scenario, inside a collapsed details section; the value does not affect ranking and is not a merge gate. Raw per-clip values remain available in result data and the dedicated TNS evaluation output.
 
-Quiet-reference eligibility limits coverage. Dense material can have no eligible events; a valid empty score list is N/A, not zero. In the leaderboard, N/A also covers rows without a current scored metric, such as failed, missing, or legacy measurements; consult result status and error details to distinguish those cases. Attenuation or high-frequency removal can also lower pre-echo energy without improving fidelity. Treat pre-echo and attack measurements as diagnostics rather than audibility or overall-quality scores. See [Diagnostic scripts](scripts.md) for fresh-run and backfill commands.
+Quiet-reference eligibility limits coverage. Dense material can have no eligible events; a valid empty score list is no value, not zero. In the leaderboard, – also covers rows without a current scored metric, such as failed, missing, or legacy measurements; consult result status and error details to distinguish those cases. Attenuation or high-frequency removal can also lower pre-echo energy without improving fidelity. Treat pre-echo and attack measurements as diagnostics rather than audibility or overall-quality scores. See [Diagnostic scripts](scripts.md) for fresh-run and backfill commands.
 
 ---
 

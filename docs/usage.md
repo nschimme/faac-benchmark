@@ -156,6 +156,12 @@ The leaderboard evaluates key dimensions:
 7. **RAM & Footprint**: Peak dynamic RAM (Max RSS in KB/MB) and compiled code section size (`.text` + `.rodata` + `.data` in KB, lower is better).
 8. **Accuracy**: Average bitrate error % relative to target (lower is better).
 
+**Decoder ranking**: decoders are ranked by the share of all encoders' files they
+play correctly: the whole length, every channel (HE-AAC v2 as mono does not
+count), and at most 0.75 MOS below the other decoders of the same file. A profile
+a decoder does not support counts against it. The report then shows who plays
+whose files, and what goes wrong with the others.
+
 **Winner Highlighting**: The best-performing encoder or decoder in each category is **bolded** in the leaderboard tables.
 
 ### Decoder phase: an extension of the encoder phase, not a repeat

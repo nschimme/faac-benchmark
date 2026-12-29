@@ -1211,11 +1211,11 @@ def main():
     out_file = args.output
     if run_encoders and run_decoders and decoders:
         generate_leaderboard(encoders, encoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, has_decoders=True)
-        generate_decoder_leaderboard(decoders, decoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, robustness_results=decoder_robustness_results, append_mode=True)
+        generate_decoder_leaderboard(decoders, decoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, encoder_results=encoder_results, robustness_results=decoder_robustness_results, append_mode=True)
     elif run_encoders:
         generate_leaderboard(encoders, encoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs)
     elif run_decoders and decoders:
-        generate_decoder_leaderboard(decoders, decoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, robustness_results=decoder_robustness_results)
+        generate_decoder_leaderboard(decoders, decoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, encoder_results=encoder_results, robustness_results=decoder_robustness_results)
 
     if args.decoder_report and run_decoders and decoders:
         generate_decoder_report(decoders, decoder_results, decoder_robustness_results, args.decoder_report,

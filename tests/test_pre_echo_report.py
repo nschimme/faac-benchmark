@@ -83,12 +83,12 @@ class TestPreEchoReport(unittest.TestCase):
             text = pathlib.Path(output).read_text(encoding="utf-8")
         self.assertIn("| 🥇 1 | Higher MOS |", text)
         self.assertIn("| 🥈 2 | Lower MOS |", text)
-        self.assertIn("| Rank | Encoder | Status | 1st Percentile MOS | Overall MOS | Scenarios | Stereo Fidelity | Speed (xRT) |", text)
+        self.assertIn("| Rank | Encoder | 1st Percentile MOS | Overall MOS | Clips Scored |", text)
+        self.assertIn("| Encoder | LC | Size |", text)
         self.assertNotIn("| Attack Fidelity |", text)
         self.assertNotIn("| Pre-echo (dB ↓) |", text)
         self.assertIn("### Transient Fidelity & Attack Preservation (", text)
-        self.assertIn("| 48k_stereo_128k | Higher MOS | 10.000 |", text)
-        self.assertIn("| 48k_stereo_128k | Lower MOS | 0.000 |", text)
+        self.assertIn("| 48k_stereo_128k | 10.000 | **0.000** |", text)
         self.assertNotIn("(n=", text)
         self.assertNotIn("Candidates / refined", text)
 
@@ -114,10 +114,10 @@ class TestPreEchoReport(unittest.TestCase):
                                         ["48k_stereo_128k"], skip_graphs=True)
             text = pathlib.Path(output).read_text()
         self.assertIn("Post-onset HF residual, 12-50 ms", text)
-        self.assertIn("| 48k_stereo_128k | Residual | 0.000 | -30.000 |", text)
+        self.assertIn("| 48k_stereo_128k | -30.000 |", text)
         self.assertEqual(report._post_onset_summary([row]), -30.0)
 
-    def test_legacy_report_renders_n_a(self):
+    def test_legacy_rows_have_no_pre_echo_value(self):
         encoder = DummyEncoder("Legacy", "legacy")
         row = {
             "tool": "Legacy", "profile": "lc", "row_key": "legacy_lc",
@@ -139,8 +139,8 @@ class TestPreEchoReport(unittest.TestCase):
                                             ["48k_stereo_128k"], skip_graphs=True)
             text = pathlib.Path(output).read_text(encoding="utf-8")
         self.assertIn("| 🥇 1 | Legacy |", text)
-        self.assertIn("| 48k_stereo_128k | Legacy | N/A |", text)
-        self.assertIn("Measured as mean positive excess pre-echo noise", text)
+        self.assertIn("Mean positive excess pre-echo noise", text)
+        self.assertNotIn("| 48k_stereo_128k | 0.000 |", text)
         self.assertNotIn("(n=", text)
 
 

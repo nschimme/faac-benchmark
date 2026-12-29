@@ -23,7 +23,7 @@ class TestEncoders(unittest.TestCase):
         self.assertEqual(enc.profile_label("lc"), "LC")
         self.assertEqual(enc.profile_label("he"), "HE-v1")
         self.assertEqual(enc.profile_label("hev2"), "HE-v2")
-        self.assertEqual(enc.profile_label("standard"), "Standard")
+        self.assertEqual(enc.profile_label("standard"), "Other codecs")
 
     def test_heuristics(self):
         self.assertTrue(enc.use_he_aac(20, 2, 44100))
