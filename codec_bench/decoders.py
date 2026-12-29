@@ -141,15 +141,18 @@ class FFmpegDecoder(Decoder):
 
 
 class AFConvertDecoder(Decoder):
+    # Without a layout afconvert writes surround in AAC's order, center first.
+    # These are the WAVE order, which the other decoders write.
+    WAVE_LAYOUTS = {3: "MPEG_3_0_A", 4: "MPEG_4_0_A", 5: "MPEG_5_0_A", 6: "MPEG_5_1_A", 8: "WAVE_7_1"}
+
     def __init__(self, name, binary_path, tool_id="afconvert"):
         super().__init__(name, binary_path, tool_id, lib_name_substr="AudioToolbox", os_provided=True)
 
     def get_decode_cmd(self, input_path, output_path):
         cmd = [self.binary_path, "-f", "WAVE", "-d", "LEI16"]
-        # An 8-channel stream decodes in element order with no layout; WAVE_7_1 asks for
-        # L R C LFE Rls Rrs Ls Rs (WAVE order), which the other decoders write.
-        if self._channels(input_path) == 8:
-            cmd += ["-l", "WAVE_7_1"]
+        layout = self.WAVE_LAYOUTS.get(self._channels(input_path))
+        if layout:
+            cmd += ["-l", layout]
         return cmd + [input_path, output_path]
 
     @staticmethod
