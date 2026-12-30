@@ -547,6 +547,15 @@ def supported_decoder_rows(rows, decoders):
             or by_name[r["tool"]].supports_profile(r.get("profile", "lc"))]
 
 
+def rows_in_report(rows, encoder_results):
+    """Decoder rows of the encodes in the report. Saved results may hold more,
+    and a file that only some decoders were given would count against the rest."""
+    if not encoder_results:
+        return rows
+    encodes = {(r.get("row_key"), r.get("scenario"), r.get("filename")) for r in encoder_results}
+    return [r for r in rows if (r.get("encoder_row_key"), r.get("scenario"), r.get("filename")) in encodes]
+
+
 def print_reuse(kind, rows):
     reused = sum(1 for r in rows if r.get("score_reused"))
     scored = sum(1 for r in rows if r.get("score_reused") is False)
@@ -1346,16 +1355,17 @@ def main():
 
     # Final Leaderboard Generation
     out_file = args.output
+    reported_decodes = rows_in_report(decoder_results, encoder_results)
     if run_encoders and run_decoders and decoders:
         generate_leaderboard(encoders, encoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, has_decoders=True)
-        generate_decoder_leaderboard(decoders, decoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, encoder_results=encoder_results, robustness_results=decoder_robustness_results, append_mode=True)
+        generate_decoder_leaderboard(decoders, reported_decodes, out_file, scenario_list, skip_graphs=args.skip_graphs, encoder_results=encoder_results, robustness_results=decoder_robustness_results, append_mode=True)
     elif run_encoders:
         generate_leaderboard(encoders, encoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs)
     elif run_decoders and decoders:
-        generate_decoder_leaderboard(decoders, decoder_results, out_file, scenario_list, skip_graphs=args.skip_graphs, encoder_results=encoder_results, robustness_results=decoder_robustness_results)
+        generate_decoder_leaderboard(decoders, reported_decodes, out_file, scenario_list, skip_graphs=args.skip_graphs, encoder_results=encoder_results, robustness_results=decoder_robustness_results)
 
     if args.decoder_report and run_decoders and decoders:
-        generate_decoder_report(decoders, decoder_results, decoder_robustness_results, args.decoder_report,
+        generate_decoder_report(decoders, reported_decodes, decoder_robustness_results, args.decoder_report,
                                 muxer_results=muxer_results)
 
     if run_encoders and not args.skip_mos:

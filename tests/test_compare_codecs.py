@@ -336,6 +336,14 @@ class TestConformanceDecodes(unittest.TestCase):
     def names(path):
         return sorted(n for n in os.listdir(path) if not n.startswith("."))
 
+    def test_decodes_of_encodes_outside_the_report_are_left_out(self):
+        encodes = [{"row_key": "faac_lc", "scenario": "48k_stereo_64k", "filename": "a.wav"}]
+        rows = [{"encoder_row_key": key, "scenario": scenario, "filename": name} for key, scenario, name in (
+            ("faac_lc", "48k_stereo_64k", "a.wav"), ("faac_he", "48k_stereo_64k", "a.wav"),
+            ("faac_lc", "48k_stereo_96k", "a.wav"), ("faac_lc", "48k_stereo_64k", "b.wav"))]
+        self.assertEqual(cd.rows_in_report(rows, encodes), rows[:1])
+        self.assertEqual(cd.rows_in_report(rows, []), rows)
+
     def test_a_profile_a_decoder_was_not_written_for_is_not_its_failure(self):
         from codec_bench import decoders as dec
         decoders = [dec.HelixAACDecoder("Helix", "/bin/true"), dec.FDKDecoder("FDK", "/bin/true")]
