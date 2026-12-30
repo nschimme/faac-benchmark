@@ -42,7 +42,7 @@ python3 scripts/xhe_matched.py --faac build/frontend/faac --exhale ../exhale/bin
 
 | Codec | Encodes | Decodes | Note |
 |---|:---:|:---:|---|
-| FAAC | upcoming | upcoming | needs `-Dencoder-usac=true` |
+| FAAC (`faac`, `faad`) | yes | yes | encodes mono and stereo when built with `-Dencoder-usac=true` |
 | FDK (`fdkenc`, `fdkdec`) | yes | yes | mono and stereo; scores all xHE-AAC rows |
 | Ittiam (`xaacenc`, `xaacdec`) | yes | yes | 64 and 96 kbps |
 | exhale | yes | no | has presets; each clip gets the one closest to the bitrate |

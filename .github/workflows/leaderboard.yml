@@ -52,7 +52,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/FreewareAdvancedAudio/faac.git build/faac/src
           meson setup build/faac/src/build build/faac/src --buildtype=release \
-            -Dfrontend-static=true -Dencoder-ps=true
+            -Dfrontend-static=true -Dencoder-ps=true -Dencoder-usac=true
           ninja -C build/faac/src/build
 
       - name: Build Helix AAC Decoder
@@ -79,9 +79,8 @@ jobs:
           fi
 
           # Zimtohrli is installed via requirements.txt and acts as default perceptual engine.
-          # FAAC and FAAD have no xHE-AAC yet, so nobody is ranked by it.
           python3 compare_codecs.py $GATE_FLAG --mode both \
-            --encoders '*:lc,*:he,*:hev2' \
+            --encoders '*:lc,*:he,*:hev2,*:usac' \
             --faac-bin build/faac/src/build/frontend/faac \
             --faad-bin build/faac/src/build/frontend/faad \
             --output leaderboard_ci.md
