@@ -628,6 +628,14 @@ def get_conformance_ref_offset(ref_path, conf_ref_wav, cache_dir):
     return lag_samples, lag_ms
 
 
+def _last_line(output):
+    """Last line a tool wrote, where the reason for a failure usually is."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", "replace")
+    lines = [line.strip() for line in (output or "").replace("\r", "\n").split("\n") if line.strip()]
+    return lines[-1][:200] if lines else ""
+
+
 def time_decode_once(decoder, bitstream_input, output_dir):
     """Measure the full CLI, including WAV writes; inspect output after timing."""
     import soundfile as sf
@@ -637,7 +645,7 @@ def time_decode_once(decoder, bitstream_input, output_dir):
         command = decoder.get_decode_cmd(bitstream_input, scratch)
         res, seconds, rss = measure_peak_ram(command, env=decoder.get_run_env() or None)
         if res.returncode != 0 or not os.path.exists(scratch):
-            raise RuntimeError(f"Decode failed ({res.returncode}): {res.stderr!r}")
+            raise RuntimeError(f"exit code {res.returncode}: {_last_line(res.stderr) or 'no error message'}")
         # A decoder can exit 0 yet leave a WAV the strict parser rejects
         # (e.g. a header declaring more data than was written). That is a
         # failed timing for this job, not a reason to abort the whole run.
@@ -655,8 +663,10 @@ def time_decode_once(decoder, bitstream_input, output_dir):
         _remove_stale(scratch)
 
 
-def measure_decode_speed(decoder, bitstream_input, output_dir, iterations, audio_duration, warmups=0):
-    """Retain every measured latency, with warmups explicitly excluded."""
+def measure_decode_speed(decoder, bitstream_input, output_dir, iterations, audio_duration, warmups=0,
+                         raise_errors=False):
+    """Retain every measured latency, with warmups explicitly excluded. A failed
+    decode gives None, or its error with raise_errors."""
     if iterations < 1 or (iterations == 1 and warmups == 0):
         return None
     measured, cold = [], []
@@ -665,6 +675,8 @@ def measure_decode_speed(decoder, bitstream_input, output_dir, iterations, audio
             sample = time_decode_once(decoder, bitstream_input, output_dir)
             (cold if i < warmups else measured).append(sample)
     except (RuntimeError, OSError):
+        if raise_errors:
+            raise
         return None
     latencies = [r["milliseconds"] for r in measured]
     mean = statistics.mean(latencies)
@@ -782,28 +794,45 @@ def prepared_decode_input(decoder, source, output_dir, target_seconds=SPEED_TARG
                 os.remove(path)
 
 
+# Decoders differ by a few percent in how much they trim from a looped clip.
+TIMED_LENGTH_MIN = 0.9
+
+
+def _check_timed_length(samples, expected_seconds):
+    """A decoder can exit 0 and leave audio out, which would count as speed."""
+    for sample in samples:
+        info = sample["output_info"]
+        seconds = info["frames"] / info["rate"]
+        if seconds < TIMED_LENGTH_MIN * expected_seconds:
+            raise RuntimeError(f"wrote {seconds:.1f} of {expected_seconds:.1f} seconds of audio")
+
+
 def time_decoder_serial(decoder, res_item, output_dir, iterations,
                         target_seconds=SPEED_TARGET_SEC, return_stats=False):
-    """Time one decoder job. The caller may run jobs concurrently."""
+    """Time one decoder job. The caller may run jobs concurrently. Raises
+    RuntimeError or OSError with the reason when there is no usable timing."""
     source = res_item.get("aac_path")
     if not source or not os.path.exists(source):
-        return None
-    try:
-        with prepared_decode_input(decoder, source, output_dir, target_seconds) as prepared:
-            stats = measure_decode_speed(decoder, prepared["path"], output_dir, iterations, 0, warmups=1)
-            if not stats:
-                return None
-            scale = prepared["scale"]
-            stats["unscaled_samples_ms"] = stats["samples_ms"]
-            stats["samples_ms"] = [ms * scale for ms in stats["samples_ms"]]
-            for key in ("best_ms", "mean_ms", "median_ms", "std_ms"):
-                stats[key] *= scale
-            stats["source_duration_seconds"] = prepared["source_duration_seconds"]
-            stats["timed_duration_seconds"] = prepared["timed_duration_seconds"]
-            stats["scale"] = scale
-            return stats if return_stats else stats["best_ms"]
-    except (RuntimeError, OSError):
-        return None
+        raise RuntimeError("the encoded file is missing")
+    with prepared_decode_input(decoder, source, output_dir, target_seconds) as prepared:
+        stats = measure_decode_speed(decoder, prepared["path"], output_dir, iterations, 0, warmups=1,
+                                     raise_errors=True)
+        if not stats:
+            raise RuntimeError("too few iterations to time")
+        scale = prepared["scale"]
+        # The probed length of raw AAC is a guess from the bitrate, so the clip's
+        # own length times the number of loops is what the output has to reach.
+        audio_duration = res_item.get("audio_duration")
+        if audio_duration:
+            _check_timed_length(stats["samples"], audio_duration / scale)
+        stats["unscaled_samples_ms"] = stats["samples_ms"]
+        stats["samples_ms"] = [ms * scale for ms in stats["samples_ms"]]
+        for key in ("best_ms", "mean_ms", "median_ms", "std_ms"):
+            stats[key] *= scale
+        stats["source_duration_seconds"] = prepared["source_duration_seconds"]
+        stats["timed_duration_seconds"] = prepared["timed_duration_seconds"]
+        stats["scale"] = scale
+        return stats if return_stats else stats["best_ms"]
 
 
 def _raw_sibling(path):

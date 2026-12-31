@@ -44,6 +44,30 @@ class TestDecoderTiming(unittest.TestCase):
         self.assertEqual(result["unscaled_samples_ms"], [100, 200])
         self.assertEqual(result["median_ms"], 15)
 
+    def _time(self, frames, **once):
+        @contextmanager
+        def prepared(*args):
+            yield {"path": "loop", "scale": .5, "source_duration_seconds": 10,
+                   "timed_duration_seconds": 20}
+        sample = {"milliseconds": 10, "output_bytes": 100, "output_info": {"rate": 100, "frames": frames}}
+        with patch.object(dec.os.path, "exists", return_value=True), \
+             patch.object(dec, "prepared_decode_input", side_effect=prepared), \
+             patch.object(dec, "time_decode_once", **(once or {"return_value": sample})):
+            return dec.time_decoder_serial(None, {"aac_path": "in", "audio_duration": 10}, ".", 2, return_stats=True)
+
+    def test_a_decode_that_leaves_audio_out_is_not_timed(self):
+        self.assertEqual(self._time(1900)["median_ms"], 5)
+        with self.assertRaisesRegex(RuntimeError, "wrote 0.1 of 20.0 seconds"):
+            self._time(10)
+
+    def test_the_reason_of_a_failure_reaches_the_caller(self):
+        with self.assertRaisesRegex(RuntimeError, "exit code 1: Bad frame"):
+            self._time(0, side_effect=RuntimeError("exit code 1: Bad frame"))
+
+    def test_last_line_of_the_error_output(self):
+        self.assertEqual(dec._last_line(b"50%\r100%\nBad frame\n\n"), "Bad frame")
+        self.assertEqual(dec._last_line(None), "")
+
     def test_report_prefers_median_and_reads_legacy_rows(self):
         self.assertEqual(_decode_seconds({"speed_median_ms": 20, "speed_best_ms": 10}), .02)
         self.assertEqual(_decode_seconds({"speed_best_ms": 10}), .01)

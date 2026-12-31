@@ -22,7 +22,7 @@ import shutil
 import tempfile
 import wave
 import concurrent.futures
-from collections import defaultdict
+from collections import Counter, defaultdict
 from utils import (default_worker_count, get_scenario_sort_key, names_xhe, safe_run, corpus_dir,
                    select_corpus_clips, scenario_channels, scenario_rate,
                    get_audio_es_bytes, measure_peak_ram, wav_conv,
@@ -1252,23 +1252,32 @@ def main():
                                 pass
                         item = timed_items[(r.get("encoder_row_key"), r.get("scenario"), r.get("filename"))]
                         return r, time_decoder_serial(decoder, item, output_dir, args.speed_iterations,
-                                                     target_seconds=args.speed_audio_seconds, return_stats=True)
+                                                      target_seconds=args.speed_audio_seconds,
+                                                      return_stats=True), None
+                    except (RuntimeError, OSError) as exc:
+                        return r, None, str(exc)
                     finally:
                         if core is not None:
                             core_q.put(core)
 
+                timing_failures = Counter()
                 with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as tpool:
                     futs = {tpool.submit(_time_one, job): job for job in speed_todo}
                     for n_done, fut in enumerate(concurrent.futures.as_completed(futs), 1):
-                        r, timing_stats = fut.result()
+                        r, timing_stats, error = fut.result()
                         if timing_stats:
                             r["speed_best_ms"] = timing_stats["best_ms"]
                             r["speed_median_ms"] = timing_stats["median_ms"]
                             r["speed_timing"] = timing_stats
                             r["speed_protocol"] = protocols[id(r)]
+                        else:
+                            timing_failures[r["tool"]] += 1
                         prof_str = profile_label(r.get('profile', 'lc'))
-                        timing = f"{timing_stats['median_ms']:.0f} ms median" if timing_stats else "Failed"
+                        timing = f"{timing_stats['median_ms']:.0f} ms median" if timing_stats else f"Failed: {error}"
                         print(f"    [{n_done}/{len(futs)}] {r['tool']} ({prof_str}) | {r['scenario']} | {r['filename']} -> {timing}")
+                for tool, count in sorted(timing_failures.items()):
+                    total = sum(1 for d, _ in speed_todo if d.name == tool)
+                    print(f"WARNING: {tool} has no timing for {count} of {total} clips; see the reasons above")
 
             mos_scored = decoder_results and any(r.get("mos_source") for r in decoder_results)
             if mos_scored:
