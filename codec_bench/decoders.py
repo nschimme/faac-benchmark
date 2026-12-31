@@ -9,6 +9,7 @@
 """
 
 import os
+import itertools
 import math
 import threading
 import sys
@@ -691,7 +692,10 @@ def measure_decode_speed(decoder, bitstream_input, output_dir, iterations, audio
 
 
 SPEED_TARGET_SEC = 60.0
-SPEED_PROTOCOL_VERSION = 2
+SPEED_PROTOCOL_VERSION = 3
+# One name per workload: ffmpeg_probe caches durations by path, so a reused
+# name would get the length of another clip.
+_workload_ids = itertools.count()
 
 
 def timing_file_identity(path):
@@ -761,7 +765,7 @@ def prepared_decode_input(decoder, source, output_dir, target_seconds=SPEED_TARG
     paths = []
     did_loop = False
     current = source
-    tag = f"{os.getpid()}_{threading.get_ident()}"
+    tag = f"{os.getpid()}_{next(_workload_ids)}"
     try:
         if getattr(decoder, "requires_adts", False) and source.lower().endswith((".m4a", ".mp4")):
             current = os.path.join(output_dir, f"speed_demux_{tag}.aac")
