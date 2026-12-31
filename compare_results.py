@@ -377,6 +377,23 @@ def check_footprint(suite_results, base, cand):
                  "only one of the builds has xHE-AAC; compare builds without it")
         return
 
+    # The gated number is the sum over all four libraries of one faac build.
+    # Comparing that sum against a libfaac-only measurement is meaningless, so
+    # a side that lacks the multi-library data skips the gate visibly.
+    b_full = bool(base.get("footprint_scope") == "faac-build"
+                  or base.get("lib_footprint_breakdown"))
+    c_full = bool(cand.get("footprint_scope") == "faac-build"
+                  or cand.get("lib_footprint_breakdown"))
+    if b_full != c_full:
+        # The two lib_size numbers measure different sets of libraries, so any
+        # cross-scope percentage is meaningless; suppress it from the summary.
+        suite_results["footprint_scope_mismatch"] = True
+        add_gate(suite_results, "footprint", "skip",
+                 "footprint scope mismatch: base measures "
+                 f"{'the full faac build' if b_full else 'libfaac only'}, "
+                 f"candidate measures {'the full faac build' if c_full else 'libfaac only'}")
+        return
+
     b_code = b_sec.get("text", 0) + b_sec.get("rodata", 0) + b_sec.get("data", 0)
     c_code = c_sec.get("text", 0) + c_sec.get("rodata", 0) + c_sec.get("data", 0)
     if b_code <= 0:
@@ -387,6 +404,17 @@ def check_footprint(suite_results, base, cand):
     frac = delta / b_code
     suite_results["footprint_delta"] = delta
     suite_results["footprint_frac"] = frac * 100
+
+    # Per-library attribution of the summed delta, for reporting.
+    b_libs = base.get("lib_footprint_breakdown") or {}
+    c_libs = cand.get("lib_footprint_breakdown") or {}
+    if b_libs and c_libs:
+        rom = lambda lib: sum((c_libs.get(lib) or {}).get(k, 0)
+                              for k in ("text", "rodata", "data")) - sum(
+                                 (b_libs.get(lib) or {}).get(k, 0)
+                                 for k in ("text", "rodata", "data"))
+        suite_results["footprint_lib_delta"] = {lib: rom(lib)
+                                                for lib in sorted(set(b_libs) | set(c_libs))}
     detail = (f".text+.rodata+.data {b_code} -> {c_code} "
               f"({delta:+d} bytes, {frac * 100:+.2f}%)")
 
@@ -1234,6 +1262,7 @@ def aggregate_suite_metrics(items):
     worst_ic_regression = (0, "N/A")
     stereo_rows = []
     total_tp_reduction = total_lib_chg = total_lib_text_chg = total_lib_rodata_chg = 0
+    n_lib_suites = 0
     total_bitrate_chg = total_bitrate_count = 0
     total_bitrate_acc_sum = total_bitrate_acc_count = total_bitrate_bias_sum = 0
     total_vbr_bitrate_chg_sum = total_vbr_bitrate_chg_count = 0
@@ -1265,7 +1294,11 @@ def aggregate_suite_metrics(items):
         if data.get("stereo_row") and data["stereo_row"] not in stereo_rows:
             stereo_rows.append(data["stereo_row"])
         total_tp_reduction += data["tp_reduction"]
-        total_lib_chg += data["lib_size_chg"]
+        # A scope-mismatched suite compares different sets of libraries; its
+        # lib_size_chg is meaningless and must not pollute the average.
+        if not data.get("footprint_scope_mismatch"):
+            total_lib_chg += data["lib_size_chg"]
+            n_lib_suites += 1
         total_lib_text_chg += data.get("lib_text_chg", 0)
         total_lib_rodata_chg += data.get("lib_rodata_chg", 0)
         total_bitrate_chg += data["bitrate_chg_sum"]
@@ -1302,7 +1335,7 @@ def aggregate_suite_metrics(items):
 
     avg_mos_delta_str = f"{(total_mos_delta / total_mos_count):+.3f}" if total_mos_count > 0 else "N/A"
     avg_tp_reduction = total_tp_reduction / n_suites if n_suites else 0
-    avg_lib_chg = total_lib_chg / n_suites if n_suites else 0
+    avg_lib_chg = total_lib_chg / n_lib_suites if n_lib_suites else 0
     avg_lib_text_chg = total_lib_text_chg / n_suites if n_suites else 0
     avg_lib_rodata_chg = total_lib_rodata_chg / n_suites if n_suites else 0
     avg_bitrate_chg = total_bitrate_chg / total_bitrate_count if total_bitrate_count > 0 else 0
@@ -1328,6 +1361,7 @@ def aggregate_suite_metrics(items):
         "avg_tp_reduction": avg_tp_reduction,
         "avg_lib_chg": avg_lib_chg, "avg_lib_text_chg": avg_lib_text_chg,
         "avg_lib_rodata_chg": avg_lib_rodata_chg,
+        "lib_scope_na": n_suites > 0 and n_lib_suites == 0,
         "avg_bitrate_chg": avg_bitrate_chg,
         "avg_bitrate_acc": avg_bitrate_acc, "avg_bitrate_bias": avg_bitrate_bias,
         "total_bitrate_acc_count": total_bitrate_acc_count,
@@ -1466,7 +1500,9 @@ def render_summary_table(metrics, mos_label, rc_mode, include_transients=True):
     if metrics["worst_tp_delta"] < -1.0:
         lines.append(f"| **Worst-case TP Δ** | {metrics['worst_tp_delta']:.1f}% ({metrics['worst_tp_scen']}) ⚠️ |")
 
-    if abs(metrics["avg_lib_chg"]) > 0.001:
+    if metrics.get("lib_scope_na"):
+        lines.append("| **Library Size** | n/a (scope mismatch) |")
+    elif abs(metrics["avg_lib_chg"]) > 0.001:
         size_icon = "📉" if metrics["avg_lib_chg"] < -0.1 else "📈" if metrics["avg_lib_chg"] > 0.1 else ""
         lines.append(f"| **Library Size** | {metrics['avg_lib_chg']:+.2f}% {size_icon} |")
 
@@ -1809,7 +1845,9 @@ def main():
     avg_mos_delta_val = (global_metrics["total_mos_delta"] / global_metrics["total_mos_count"]) if global_metrics["total_mos_count"] > 0 else 0.0
     mos_status = "✅ Pass" if avg_mos_delta_val >= -0.005 else "❌ Fail" if avg_mos_delta_val < -0.05 else "⚠️ Minor Drop"
     tp_status = "✅ Pass" if global_metrics["avg_tp_reduction"] >= -1.0 else "⚠️ Slowdown"
-    lib_status = "✅ Pass" if global_metrics["avg_lib_chg"] <= 0.5 else "⚠️ Growth"
+    lib_scope_na = global_metrics.get("lib_scope_na")
+    lib_status = "⚪ n/a" if lib_scope_na else (
+        "✅ Pass" if global_metrics["avg_lib_chg"] <= 0.5 else "⚠️ Growth")
 
     if bit_exact_percent == 100.0:
         quality_metric_label = "Bitstream Consistency"
@@ -1820,7 +1858,8 @@ def main():
         mos_str_val = f"{avg_mos_delta_val:+.3f} MOS" if global_metrics["total_mos_count"] > 0 else "N/A"
 
     tp_str_val = f"{global_metrics['avg_tp_reduction']:+.1f}%"
-    lib_str_val = f"{global_metrics['avg_lib_chg']:+.2f}%"
+    lib_str_val = ("n/a (scope mismatch)" if lib_scope_na
+                   else f"{global_metrics['avg_lib_chg']:+.2f}%")
 
     summary_lines.append("| Pillar | Metric | Change vs Baseline | Status |")
     summary_lines.append("| :--- | :--- | :---: | :---: |")
@@ -2061,8 +2100,11 @@ def main():
                     100) if data["comparable_cases"] > 0 else 0
 
                 report.append(f"\n#### {status_icon} {name}")
+                size_delta = ("n/a (scope mismatch)"
+                              if data.get("footprint_scope_mismatch")
+                              else f"{data['lib_size_chg']:+.2f}%")
                 report.append(
-                    f"- MOS Δ: {avg_mos_suite}, TP Δ: {data['tp_reduction']:+.1f}%, Size Δ: {data['lib_size_chg']:+.2f}%")
+                    f"- MOS Δ: {avg_mos_suite}, TP Δ: {data['tp_reduction']:+.1f}%, Size Δ: {size_delta}")
                 report.append(
                     f"- Bitstream Consistency: {suite_bit_exact_percent:.1f}%")
 

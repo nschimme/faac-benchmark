@@ -94,6 +94,19 @@ def render_job_summary(data, name_override=None, baseline=None):
         lines.append(f"| **Frontend Binary** | {format_bytes(frontend_sz)} | |")
     lines.append("")
 
+    breakdown = data.get("lib_footprint_breakdown")
+    if breakdown:
+        lines.append("###### Footprint per Library")
+        lines.append("| Library | text | rodata | data | bss |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for lib in sorted(breakdown):
+            sec = breakdown[lib]
+            lines.append(f"| `{lib}` | {format_bytes(sec.get('text', 0))} | "
+                         f"{format_bytes(sec.get('rodata', 0))} | "
+                         f"{format_bytes(sec.get('data', 0))} | "
+                         f"{format_bytes(sec.get('bss', 0))} |")
+        lines.append("")
+
     # Matrix Analysis
     matrix = data.get("matrix", {})
     if not matrix:

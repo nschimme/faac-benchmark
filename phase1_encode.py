@@ -33,7 +33,8 @@ from utils import (default_worker_count, WorkerPool, start_orphan_watchdog, corp
                    decode_validate, decode_validate_faad, calculate_provenance_hash, get_binary_size,
                    get_file_hash, get_elf_section_sizes, get_section_sizes,
                    get_object_sizes, get_toolchain_fp, get_host_fp, is_faac_legacy,
-                   get_audio_es_bytes, object_type_arg, ffmpeg_probe, measure_peak_ram, probe_version)
+                   get_audio_es_bytes, object_type_arg, ffmpeg_probe, measure_peak_ram, probe_version,
+                   faac_build_footprint)
 
 # Ensure the current directory is in the path for config import
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -313,6 +314,16 @@ def run_benchmark(
     if exact_rom_size == 0 and lib_path_target:
         exact_rom_size = get_binary_size(lib_path_target)
 
+    # When the encoder lives in a faac build tree, the gated footprint is the
+    # sum over all four shared libraries, not just libfaac. {} (system install,
+    # no build tree) keeps the single-path behavior untouched.
+    footprint = faac_build_footprint(lib_path_target, build_dir=build_dir) if lib_path_target else {}
+    footprint_scope = "faac-build" if footprint.get("libs") else "single"
+    if footprint_scope == "faac-build":
+        total = footprint["total"]
+        sec_sizes = {k: total.get(k, 0) for k in ("text", "rodata", "bss", "data")}
+        exact_rom_size = sec_sizes["text"] + sec_sizes["rodata"] + sec_sizes["data"]
+
     bin_path_target = encoder_bin or (encoder_inst.binary_path if encoder_inst else None)
     faac_ver = probe_version(bin_path_target, ["-H", "--help-advanced", "--help", "-h", "-v"],
                              [r"FAAC\s+v?(\d+\.\d+(?:\.\d+)*[a-z0-9.]*(?:\s+\([^)]+\))?)",
@@ -338,10 +349,15 @@ def run_benchmark(
         "lib_data_size": sec_sizes.get("data", 0),
         # Gate inputs. get_section_sizes is the portable reader: on macOS
         # get_elf_section_sizes falls back to whole-file size as "text", which
-        # is the very number a section sum exists to avoid.
-        "lib_sections": get_section_sizes(lib_path_target) if lib_path_target else {},
+        # is the very number a section sum exists to avoid. Under
+        # footprint_scope "faac-build" these are the summed sections of all
+        # four libraries in the build, which is what the gate compares.
+        "lib_sections": footprint.get("total") if footprint_scope == "faac-build"
+                        else (get_section_sizes(lib_path_target) if lib_path_target else {}),
+        "footprint_scope": footprint_scope,
+        **({"lib_footprint_breakdown": footprint["libs"]} if footprint_scope == "faac-build" else {}),
         "frontend_size": get_binary_size(bin_path_target) if bin_path_target else 0,
-        "object_text": get_object_sizes(build_dir) if build_dir else {},
+        "object_text": get_object_sizes(build_dir, target="libfaa") if build_dir else {},
         "toolchain_fp": get_toolchain_fp(build_dir),
         "host_fp": get_host_fp(),
     }
