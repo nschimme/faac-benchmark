@@ -332,6 +332,11 @@ class Record(unittest.TestCase):
             rec = icc_scores(self.ref, self.deg, "ffmpeg", "x.m4a", self._tmp.name, 2)
         self.assertEqual(set(rec["decoders"]), {"ffmpeg"})
 
+    def test_xhe_is_not_decoded_with_ffmpeg(self):
+        with mock.patch.object(p, "decode_audio_info", side_effect=AssertionError):
+            rec = icc_scores(self.ref, self.deg, "faad3", "x.m4a", self._tmp.name, 2, ffmpeg=False)
+        self.assertEqual(set(rec["decoders"]), {"faad3"})
+
     def test_a_fallback_keeps_its_name_and_still_counts_as_ffmpeg(self):
         with mock.patch.object(p, "decode_audio_info", side_effect=AssertionError):
             rec = icc_scores(self.ref, self.deg, "faad3->ffmpeg", "x.m4a", self._tmp.name, 2)

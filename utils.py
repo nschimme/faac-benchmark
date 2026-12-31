@@ -991,11 +991,9 @@ def durations_match(ref_path, deg_path, tol=DURATION_TOLERANCE):
         return deg_dur <= 0
     return abs(ref_dur - deg_dur) / ref_dur <= tol
 
-def _mp4_es_bytes_fallback(path):
-    """Pure-Python MP4 box parser fallback when ffprobe rejects a stream (e.g. non-2:1 USAC SBR).
-
-    Sums sample sizes from `stsz` boxes (uniform sample_size or per-sample table),
-    falling back to total `mdat` payload bytes if no `stsz` is present.
+def _mp4_es_bytes(path):
+    """Sums the sample sizes in the `stsz` boxes of an MP4 (uniform or per-sample table),
+    or takes the `mdat` payload if there is no `stsz`. None if the file is not an MP4.
     """
     import struct
     if not path.lower().endswith((".m4a", ".mp4")):
@@ -1062,12 +1060,17 @@ def get_audio_es_bytes(path):
     """Calculates pure audio elementary stream payload size in bytes, excluding container metadata & padding.
 
     MP4/M4A containers add 1.5KB-2KB of ftyp/moov atom overhead. On short benchmark clips,
-    container overhead distorts bitrate metrics. This uses ffprobe packet inspection
-    to sum the exact audio payload bytes, falling back to MP4 stsz/mdat parsing when
-    ffprobe cannot open a stream (e.g. non-2:1 USAC SBR). Returns None if inspection fails.
+    container overhead distorts bitrate metrics. MP4 files list their sample sizes, so those
+    are read directly: ffprobe leaves out samples that the edit list trims, and versions
+    without USAC cannot open xHE-AAC. Other files take ffprobe packet inspection. Returns
+    None if inspection fails.
     """
     if not path or not os.path.exists(path):
         return None
+
+    es_bytes = _mp4_es_bytes(path)
+    if es_bytes:
+        return es_bytes
 
     try:
         cmd = [
@@ -1076,15 +1079,10 @@ def get_audio_es_bytes(path):
         ]
         res = safe_run(cmd)
         data = json.loads(res.stdout)
-        packets = data.get("packets", [])
-        if packets:
-            es_bytes = sum(int(p["size"]) for p in packets if "size" in p)
-            if es_bytes > 0:
-                return es_bytes
+        es_bytes = sum(int(p["size"]) for p in data.get("packets", []) if "size" in p)
+        return es_bytes or None
     except Exception:
-        pass
-
-    return _mp4_es_bytes_fallback(path)
+        return None
 
 def decode_validate(path):
     """Validates that an AAC file decodes cleanly with ffmpeg.
