@@ -780,6 +780,7 @@ class TestFootprintGate(unittest.TestCase):
             self.assertEqual(sr["gates"][0]["status"], "skip")
             self.assertFalse(sr["has_regression"])
             self.assertIn("scope mismatch", sr["gates"][0]["detail"])
+            self.assertTrue(sr["footprint_scope_mismatch"])
 
     def test_matching_full_scope_gates_on_the_sum(self):
         import compare_results as C
@@ -1398,6 +1399,64 @@ class TestCompareResultsRendering(unittest.TestCase):
                 content_no_graphs = f.read()
             self.assertNotIn("```mermaid", content_no_graphs)
             self.assertIn("Executive 3-Pillar Balance", content_no_graphs)
+
+    def test_scope_mismatch_suppresses_footprint_delta(self):
+        # A libfaac-only baseline (30 KB) against a four-library candidate
+        # (537 KB) must not print the bogus cross-scope percentage anywhere.
+        import compare_results as C
+        from utils import save_results
+        with tempfile.TemporaryDirectory() as td:
+            results_dir = os.path.join(td, "results")
+            os.makedirs(results_dir)
+            save_results(os.path.join(results_dir, "test_base.json"), {
+                "matrix": {"s1": {"mos": 3.5, "scenario": "48k_stereo_64k", "filename": "c1.wav",
+                                  "bitrate": 64.0, "time": 1.0}},
+                "lib_size": 30000,
+                "lib_sections": {"text": 25000, "rodata": 3000, "data": 2000},
+                "toolchain_fp": {"cc": "gcc"}})
+            save_results(os.path.join(results_dir, "test_cand.json"), {
+                "matrix": {"s1": {"mos": 3.5, "scenario": "48k_stereo_64k", "filename": "c1.wav",
+                                  "bitrate": 64.0, "time": 1.0}},
+                "lib_size": 537000,
+                "lib_sections": {"text": 400000, "rodata": 60000, "data": 77000},
+                "footprint_scope": "faac-build",
+                "lib_footprint_breakdown": {"libfaac": {"text": 100000, "rodata": 0, "data": 0, "bss": 0}},
+                "toolchain_fp": {"cc": "gcc"}})
+            out_file = os.path.join(td, "report.md")
+            with patch.object(sys, "argv", ["compare_results.py", results_dir, "--output", out_file]):
+                with self.assertRaises(SystemExit):
+                    C.main()
+            with open(out_file) as f:
+                content = f.read()
+            self.assertIn("n/a (scope mismatch)", content)
+            self.assertIn("Size Δ: n/a (scope mismatch)", content)
+            self.assertNotIn("1690", content)  # the bogus +1690% cross-scope delta
+            self.assertNotIn("⚠️ Growth", content)
+
+    def test_matching_scope_still_shows_size_delta(self):
+        import compare_results as C
+        from utils import save_results
+        libs = {"libfaac": {"text": 90000, "rodata": 0, "data": 0, "bss": 0}}
+        with tempfile.TemporaryDirectory() as td:
+            results_dir = os.path.join(td, "results")
+            os.makedirs(results_dir)
+            for name, lib_size in (("test_base.json", 100000), ("test_cand.json", 103000)):
+                save_results(os.path.join(results_dir, name), {
+                    "matrix": {"s1": {"mos": 3.5, "scenario": "48k_stereo_64k", "filename": "c1.wav",
+                                      "bitrate": 64.0, "time": 1.0}},
+                    "lib_size": lib_size,
+                    "lib_sections": {"text": lib_size, "rodata": 0, "data": 0},
+                    "footprint_scope": "faac-build",
+                    "lib_footprint_breakdown": libs,
+                    "toolchain_fp": {"cc": "gcc"}})
+            out_file = os.path.join(td, "report.md")
+            with patch.object(sys, "argv", ["compare_results.py", results_dir, "--output", out_file]):
+                with self.assertRaises(SystemExit):
+                    C.main()
+            with open(out_file) as f:
+                content = f.read()
+            self.assertIn("Size Δ: +3.00%", content)
+            self.assertNotIn("scope mismatch", content)
 
     def test_find_result_pairs_flexible_naming_and_direct_args(self):
         import compare_results as C
