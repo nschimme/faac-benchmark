@@ -803,15 +803,18 @@ def get_object_sizes(build_dir, target="libfaac"):
 
     Ungated context only. Finding the +13.9% regression of f94a81a8 took a
     manual bisection over nine commits; this is the one number that would have
-    named the file directly.
+    named the file directly. `target` is a substring (or tuple of substrings)
+    matched against each directory's basename; "libfaa" covers all four
+    faac-build libraries.
     """
     if not build_dir or not os.path.isdir(build_dir):
         return {}
 
+    targets = (target,) if isinstance(target, str) else tuple(target)
     sizes = {}
     for root, _, files in os.walk(build_dir):
         stem = os.path.basename(root)
-        if target not in stem:
+        if not any(t in stem for t in targets):
             continue
         for f in files:
             if not f.endswith(".o"):
@@ -823,6 +826,78 @@ def get_object_sizes(build_dir, target="libfaac"):
                 # attributes .text to a source file.
                 sizes[f"{stem}/{f}"] = sec["text"]
     return sizes
+
+
+# The faac upstream build produces four shared libraries, one per source dir.
+# The footprint gate sums them: a change that only touches libfaad is still a
+# footprint change of this build.
+_FAAC_LIB_PREFIXES = ("libfaac", "libfaad", "libfaam", "libfaar")
+
+
+def _is_shared_object(path):
+    """True for ELF shared objects (e_type ET_DYN) and Mach-O dylibs.
+
+    Static .a archives are regular files and never match these magics, so the
+    exclusion is structural, not by extension.
+    """
+    try:
+        with open(path, "rb") as f:
+            head = f.read(20)
+    except OSError:
+        return False
+    if head[:4] == b"\x7fELF" and len(head) >= 18:
+        import struct
+        e_type = struct.unpack("<H" if head[5] == 1 else ">H", head[16:18])[0]
+        return e_type == 3  # ET_DYN
+    return head[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+                        b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
+                        b"\xca\xfe\xba\xbe")
+
+
+def faac_build_footprint(lib_path, build_dir=None):
+    """Section sizes of every shared library in one faac build, or {}.
+
+    The build root is `build_dir` when given, else inferred from lib_path when
+    it looks like <root>/libfaac/libfaac.so* (a meson build tree). Anything
+    else -- a system /usr/bin/faac, a macOS system lib -- has no build tree to
+    measure, so {} means "not covered", and callers must not treat that as
+    zero. Libraries whose sections cannot be read are omitted for the same
+    reason: a gate that cannot be evaluated must not fail on it.
+    """
+    if build_dir and os.path.isdir(build_dir):
+        root = build_dir
+    elif lib_path:
+        real = os.path.realpath(lib_path)
+        parent = os.path.basename(os.path.dirname(real))
+        if parent == "libfaac" and os.path.basename(real).startswith("libfaac"):
+            root = os.path.dirname(os.path.dirname(real))
+        else:
+            return {}
+    else:
+        return {}
+
+    found = {}
+    seen = set()
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            if not f.startswith(_FAAC_LIB_PREFIXES):
+                continue
+            path = os.path.join(dirpath, f)
+            real = os.path.realpath(path)
+            if real in seen or not _is_shared_object(path):
+                continue
+            seen.add(real)
+            sec = get_section_sizes(path)
+            if not sec or not any(sec.values()):
+                continue
+            name = next(p for p in _FAAC_LIB_PREFIXES if f.startswith(p))
+            found[name] = {k: sec.get(k, 0) for k in ("text", "rodata", "bss", "data")}
+
+    if not found:
+        return {}
+    total = {k: sum(lib[k] for lib in found.values())
+             for k in ("text", "rodata", "bss", "data")}
+    return {"libs": found, "total": total}
 
 
 def _boot_session():

@@ -14,6 +14,21 @@ as a net-zero Flash change while freeing up writable RAM.
 Per-object `.text` is recorded alongside it, ungated. It is what turns "the
 library grew" into "`frame.c.o` grew" without a bisection.
 
+## What is measured: all four libraries of one build
+
+The faac upstream build produces four shared libraries — `libfaac`, `libfaad`,
+`libfaam`, `libfaar`. The gated number is the sum of their
+`.text + .rodata + .data`; a change that only touches `libfaad` is still a
+footprint change of this build. Results record `footprint_scope`
+(`"faac-build"` vs `"single"`) and a per-library breakdown
+(`lib_footprint_breakdown`).
+
+When one side lacks the multi-library data (older results JSON, or a system
+install with no build tree), the gate **skips** with a scope-mismatch reason
+rather than comparing a libfaac-only sum against the four-library sum. Same
+philosophy as the toolchain skip below: a gate that cannot be evaluated must
+not fail on it, and must not go quiet either.
+
 ## How the threshold was chosen
 
 Replayed the 30 commits ending at `6d191ca7`, building each at

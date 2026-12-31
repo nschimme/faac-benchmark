@@ -369,6 +369,20 @@ def check_footprint(suite_results, base, cand):
                  "only one of the builds has xHE-AAC; compare builds without it")
         return
 
+    # The gated number is the sum over all four libraries of one faac build.
+    # Comparing that sum against a libfaac-only measurement is meaningless, so
+    # a side that lacks the multi-library data skips the gate visibly.
+    b_full = bool(base.get("footprint_scope") == "faac-build"
+                  or base.get("lib_footprint_breakdown"))
+    c_full = bool(cand.get("footprint_scope") == "faac-build"
+                  or cand.get("lib_footprint_breakdown"))
+    if b_full != c_full:
+        add_gate(suite_results, "footprint", "skip",
+                 "footprint scope mismatch: base measures "
+                 f"{'the full faac build' if b_full else 'libfaac only'}, "
+                 f"candidate measures {'the full faac build' if c_full else 'libfaac only'}")
+        return
+
     b_code = b_sec.get("text", 0) + b_sec.get("rodata", 0) + b_sec.get("data", 0)
     c_code = c_sec.get("text", 0) + c_sec.get("rodata", 0) + c_sec.get("data", 0)
     if b_code <= 0:
@@ -379,6 +393,17 @@ def check_footprint(suite_results, base, cand):
     frac = delta / b_code
     suite_results["footprint_delta"] = delta
     suite_results["footprint_frac"] = frac * 100
+
+    # Per-library attribution of the summed delta, for reporting.
+    b_libs = base.get("lib_footprint_breakdown") or {}
+    c_libs = cand.get("lib_footprint_breakdown") or {}
+    if b_libs and c_libs:
+        rom = lambda lib: sum((c_libs.get(lib) or {}).get(k, 0)
+                              for k in ("text", "rodata", "data")) - sum(
+                                 (b_libs.get(lib) or {}).get(k, 0)
+                                 for k in ("text", "rodata", "data"))
+        suite_results["footprint_lib_delta"] = {lib: rom(lib)
+                                                for lib in sorted(set(b_libs) | set(c_libs))}
     detail = (f".text+.rodata+.data {b_code} -> {c_code} "
               f"({delta:+d} bytes, {frac * 100:+.2f}%)")
 

@@ -765,6 +765,101 @@ class TestFootprintGate(unittest.TestCase):
         self.assertFalse(sr["has_regression"])
         self.assertIn("toolchain differs", sr["gates"][0]["detail"])
 
+    def test_scope_mismatch_skips_visibly(self):
+        # A four-library sum compared against a libfaac-only measurement is
+        # meaningless; the gate must skip and say why, in both directions.
+        import compare_results as C
+        fp = {"cc": "gcc"}
+        full = {"lib_sections": {"text": 300000}, "toolchain_fp": fp,
+                "footprint_scope": "faac-build",
+                "lib_footprint_breakdown": {"libfaac": {"text": 100000, "rodata": 0, "data": 0, "bss": 0}}}
+        single = {"lib_sections": {"text": 100000}, "toolchain_fp": fp}
+        for base, cand in ((single, full), (full, single)):
+            sr = {"gates": [], "has_regression": False}
+            C.check_footprint(sr, base, cand)
+            self.assertEqual(sr["gates"][0]["status"], "skip")
+            self.assertFalse(sr["has_regression"])
+            self.assertIn("scope mismatch", sr["gates"][0]["detail"])
+
+    def test_matching_full_scope_gates_on_the_sum(self):
+        import compare_results as C
+        fp = {"cc": "gcc"}
+        libs = lambda t: {"libfaac": {"text": t, "rodata": 0, "data": 0, "bss": 0}}
+        sr = {"gates": [], "has_regression": False}
+        C.check_footprint(
+            sr,
+            {"lib_sections": {"text": 100000}, "toolchain_fp": fp,
+             "footprint_scope": "faac-build", "lib_footprint_breakdown": libs(100000)},
+            {"lib_sections": {"text": 103000}, "toolchain_fp": fp,
+             "footprint_scope": "faac-build", "lib_footprint_breakdown": libs(103000)})
+        self.assertEqual(sr["gates"][0]["status"], "fail")
+        self.assertEqual(sr["footprint_lib_delta"], {"libfaac": 3000})
+
+
+class TestFaacBuildFootprint(unittest.TestCase):
+    """Discovery and summing over a meson build tree with all four libs."""
+
+    def _fake_tree(self, td):
+        # Minimal ELF ET_DYN header: magic + e_type=3 at offset 16.
+        elf = b"\x7fELF\x02\x01\x01" + b"\x00" * 9 + b"\x03\x00"
+        build = os.path.join(td, "build")
+        for lib, names in (("libfaac", ["libfaac.so"]),
+                           ("libfaad", ["libfaad.so.2"]),
+                           ("libfaam", ["libfaam.so"]),
+                           ("libfaar", ["libfaar.so"])):
+            os.makedirs(os.path.join(build, lib), exist_ok=True)
+            for n in names:
+                with open(os.path.join(build, lib, n), "wb") as f:
+                    f.write(elf)
+            with open(os.path.join(build, lib, lib + ".a"), "wb") as f:
+                f.write(b"!<arch>\nstatic, not shared")
+        os.symlink("libfaac.so", os.path.join(build, "libfaac", "libfaac.so.0"))
+        return build
+
+    def test_sums_all_four_and_dedupes(self):
+        from unittest.mock import patch
+        import utils
+        with tempfile.TemporaryDirectory() as td:
+            build = self._fake_tree(td)
+            sizes = {"libfaac": 100, "libfaad": 200, "libfaam": 300, "libfaar": 400}
+            def fake_sections(path):
+                for lib, n in sizes.items():
+                    if os.path.basename(path).startswith(lib):
+                        return {"text": n, "rodata": n // 10, "bss": 0, "data": n // 100}
+                return {}
+            with patch.object(utils, "get_section_sizes", side_effect=fake_sections):
+                fp = utils.faac_build_footprint(os.path.join(build, "libfaac", "libfaac.so"))
+        self.assertEqual(sorted(fp["libs"]), ["libfaac", "libfaad", "libfaam", "libfaar"])
+        self.assertEqual(fp["libs"]["libfaac"]["text"], 100)  # symlink counted once
+        self.assertEqual(fp["total"]["text"], 1000)
+        self.assertEqual(fp["total"]["rodata"], 100)
+
+    def test_build_dir_overrides_inference_and_system_paths_return_empty(self):
+        from unittest.mock import patch
+        import utils
+        with tempfile.TemporaryDirectory() as td:
+            build = self._fake_tree(td)
+            with patch.object(utils, "get_section_sizes",
+                              return_value={"text": 1, "rodata": 0, "bss": 0, "data": 0}):
+                self.assertEqual(utils.faac_build_footprint("/usr/bin/faac"), {})
+                self.assertEqual(utils.faac_build_footprint(None, build_dir=build)["total"]["text"], 4)
+                # Inference from <root>/libfaac/libfaac.so* only.
+                self.assertIn("total", utils.faac_build_footprint(
+                    os.path.join(build, "libfaac", "libfaac.so")))
+                self.assertEqual(utils.faac_build_footprint(
+                    os.path.join(build, "libfaad", "libfaad.so.2")), {})
+
+    def test_object_sizes_target_covers_all_four_dirs(self):
+        import utils
+        with tempfile.TemporaryDirectory() as td:
+            build = self._fake_tree(td)
+            obj = os.path.join(build, "libfaad", "frame.c.o")
+            with open(obj, "wb") as f:
+                f.write(b"\x00" * 64)
+            with patch.object(utils, "get_section_sizes", return_value={"text": 42}):
+                sizes = utils.get_object_sizes(build, target="libfaa")
+            self.assertIn("libfaad/frame.c.o", sizes)
+
 
 class TestThroughputGate(unittest.TestCase):
     def _run(self, base, cand, host_differs=False):
