@@ -39,10 +39,12 @@ only the top rung improves, the flatter upper secant slope bows the wider
 lower interval upward. On nschimme/faac#285 the 3-rung audio_32k/HE-AAC v1
 ladder (16k, 48k, 64k) had 16k and 48k bit-exact and 64k +0.011* (25/0
 wins/losses) yet PCHIP scored +0.704% (e.g. +13.77% on a single dominating
-curve). Piecewise-linear interpolation is strictly local, and non-monotone
-rungs are dropped from both curves together so neither can interpolate across
-a gap the other kept; together those guarantee a candidate that dominates at
-every rung can never score worse. Note that integration stops at the highest
+curve). Piecewise-linear interpolation is strictly local, and replacing MOS
+with its running maximum keeps every rung (a rung that fails to raise MOS over
+a cheaper one stays at that MOS while advancing bitrate, so the next rising
+segment charges the wasted bits). Segment-by-segment integration handles the
+resulting flat MOS plateaus directly and guarantees dominance in both
+directions even under MOS noise. Note that integration stops at the highest
 MOS both curves share, so quality gained above the baseline's top rung is not
 credited.
 """
@@ -173,25 +175,45 @@ def find_ladders(base_by_scen, cand_by_scen, min_rungs=MIN_RUNGS):
     return ladders, notes
 
 
-def _monotone_pairs(base_points, cand_points):
-    """Paired (mos, log10 rate) arrays with MOS strictly increasing in both.
+def _running_max_pair(base_points, cand_points):
+    """(b_mos, b_lr, c_mos, c_lr) arrays with MOS replaced by its running max.
 
-    Sorted by baseline bitrate. Any rung where either curve fails to raise
-    MOS over the last kept rung is dropped from BOTH curves so neither can
-    interpolate across a gap the other kept (which can invert dominance).
+    Rungs are ordered jointly by combined bitrate so both curves stay
+    aligned even if actual bitrates slightly reorder on closely spaced
+    rungs, while remaining symmetric under swapping baseline and candidate.
+    Every rung is kept: a rung that fails to raise MOS over a cheaper one
+    stays at that MOS while advancing bitrate, so the next rising segment
+    starts from that higher bitrate and charges the wasted bits.
     """
     import numpy as np
-    b_mos, b_lr, c_mos, c_lr = [], [], [], []
-    best_b = best_c = None
-    for (br, bm), (cr, cm) in sorted(zip(base_points, cand_points), key=lambda p: p[0][0]):
-        if (best_b is None or bm > best_b) and (best_c is None or cm > best_c):
-            b_mos.append(bm)
-            b_lr.append(np.log10(br))
-            c_mos.append(cm)
-            c_lr.append(np.log10(cr))
-            best_b, best_c = bm, cm
-    return (np.array(b_mos, dtype=float), np.array(b_lr, dtype=float),
-            np.array(c_mos, dtype=float), np.array(c_lr, dtype=float))
+    pairs = sorted(zip(base_points, cand_points), key=lambda p: p[0][0] + p[1][0])
+    b_mos = np.maximum.accumulate([float(p[0][1]) for p in pairs])
+    b_lr = np.log10([float(p[0][0]) for p in pairs])
+    c_mos = np.maximum.accumulate([float(p[1][1]) for p in pairs])
+    c_lr = np.log10([float(p[1][0]) for p in pairs])
+    return b_mos, b_lr, c_mos, c_lr
+
+
+def _integrate_piecewise_linear(mos, lr, lo, hi):
+    """Exact integral of the piecewise-linear curve (mos, lr) over [lo, hi].
+
+    Repeated MOS values (vertical jumps at a plateau) have zero width and
+    contribute nothing; the next rising segment starts from the bitrate at
+    the end of the plateau.
+    """
+    area = 0.0
+    for i in range(len(mos) - 1):
+        x0, x1 = mos[i], mos[i + 1]
+        if x1 <= x0 or x1 <= lo or x0 >= hi:
+            continue
+        a = lo if lo > x0 else x0
+        b = hi if hi < x1 else x1
+        y0, y1 = lr[i], lr[i + 1]
+        slope = (y1 - y0) / (x1 - x0)
+        ya = y0 + slope * (a - x0)
+        yb = y0 + slope * (b - x0)
+        area += 0.5 * (ya + yb) * (b - a)
+    return float(area)
 
 
 def bd_rate_curve(base_points, cand_points):
@@ -200,33 +222,21 @@ def bd_rate_curve(base_points, cand_points):
     Returns a percentage, or None when the curves share no quality overlap or
     too few rungs remain to interpolate.
     """
-    import numpy as np
-
     if len(base_points) != len(cand_points) or len(base_points) < 3:
         return None
     if any(p[0] is None or p[0] <= 0 or p[1] is None
            for p in list(base_points) + list(cand_points)):
         return None
 
-    b_mos, b_lr, c_mos, c_lr = _monotone_pairs(base_points, cand_points)
-    if len(b_mos) < 2 or len(c_mos) < 2:
-        return None
+    b_mos, b_lr, c_mos, c_lr = _running_max_pair(base_points, cand_points)
 
-    lo = max(b_mos.min(), c_mos.min())
-    hi = min(b_mos.max(), c_mos.max())
+    lo = max(b_mos[0], c_mos[0])
+    hi = min(b_mos[-1], c_mos[-1])
     if hi <= lo:
         return None
 
-    xs = np.unique(np.concatenate((
-        [lo, hi],
-        b_mos[(b_mos > lo) & (b_mos < hi)],
-        c_mos[(c_mos > lo) & (c_mos < hi)],
-    )))
-    by = np.interp(xs, b_mos, b_lr)
-    cy = np.interp(xs, c_mos, c_lr)
-    dx = np.diff(xs)
-    area_b = float(np.sum(0.5 * (by[:-1] + by[1:]) * dx))
-    area_c = float(np.sum(0.5 * (cy[:-1] + cy[1:]) * dx))
+    area_b = _integrate_piecewise_linear(b_mos, b_lr, lo, hi)
+    area_c = _integrate_piecewise_linear(c_mos, c_lr, lo, hi)
 
     avg_diff = (area_c - area_b) / (hi - lo)
     return float((10.0 ** avg_diff - 1.0) * 100.0)

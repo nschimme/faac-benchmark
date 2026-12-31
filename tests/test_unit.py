@@ -1779,19 +1779,56 @@ class TestBdRateDominance(unittest.TestCase):
         self.assertIsNotNone(bd)
         self.assertLess(bd, 0.0)
 
-    def test_non_monotone_rung_dropped_from_both_curves(self):
+    def test_non_monotone_middle_rung_dominance(self):
         sys.path.insert(0, os.path.join(REPO, "scripts"))
         from bd_rate import bd_rate_curve
         base = [(16.0, 3.00), (48.0, 2.99), (64.0, 4.00)]
         cand = [(16.0, 3.00), (48.0, 3.01), (64.0, 4.00)]
         bd = bd_rate_curve(base, cand)
         self.assertIsNotNone(bd)
-        self.assertLessEqual(bd, 0.0)
+        self.assertLess(bd, 0.0)
+        bd_rev = bd_rate_curve(cand, base)
+        self.assertIsNotNone(bd_rev)
+        self.assertGreater(bd_rev, 0.0)
 
         cand_better = [(16.0, 3.00), (48.0, 3.01), (64.0, 4.10)]
         bd_better = bd_rate_curve(base, cand_better)
         self.assertIsNotNone(bd_better)
         self.assertLess(bd_better, 0.0)
+        bd_better_rev = bd_rate_curve(cand_better, base)
+        self.assertIsNotNone(bd_better_rev)
+        self.assertGreater(bd_better_rev, 0.0)
+
+    def test_paired_rate_reordering_dominance(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        # Closely spaced rungs where candidate actual bitrates invert order
+        # (132.95 > 131.88) while dominating base at every rung.
+        base = [(64.0, 3.50), (134.88, 4.40), (136.08, 4.20), (180.0, 4.80)]
+        cand = [(63.0, 3.55), (132.95, 4.42), (131.88, 4.25), (178.0, 4.85)]
+        bd = bd_rate_curve(base, cand)
+        bd_rev = bd_rate_curve(cand, base)
+        self.assertIsNotNone(bd)
+        self.assertIsNotNone(bd_rev)
+        self.assertLessEqual(bd, 0.0)
+        self.assertGreaterEqual(bd_rev, 0.0)
+
+    def test_candidate_drop_below_cheaper_rung_is_positive(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        # 48k drops from 4.10 to 2.40 (below 16k's 2.50): must count as a loss.
+        base_48 = [(16.0, 2.50), (48.0, 4.10), (64.0, 4.28)]
+        cand_48 = [(16.0, 2.50), (48.0, 2.40), (64.0, 4.28)]
+        bd_48 = bd_rate_curve(base_48, cand_48)
+        self.assertIsNotNone(bd_48)
+        self.assertGreater(bd_48, 0.0)
+
+        # 128k drops from 4.50 to 4.39 (below 96k's 4.40): must count as a loss.
+        base_128 = [(64.0, 4.20), (96.0, 4.40), (128.0, 4.50), (160.0, 4.70)]
+        cand_128 = [(64.0, 4.20), (96.0, 4.40), (128.0, 4.39), (160.0, 4.70)]
+        bd_128 = bd_rate_curve(base_128, cand_128)
+        self.assertIsNotNone(bd_128)
+        self.assertGreater(bd_128, 0.0)
 
     def test_non_monotone_rung_is_dropped_not_fatal(self):
         sys.path.insert(0, os.path.join(REPO, "scripts"))
