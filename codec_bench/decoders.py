@@ -9,7 +9,6 @@
 """
 
 import os
-import itertools
 import math
 import threading
 import sys
@@ -693,9 +692,6 @@ def measure_decode_speed(decoder, bitstream_input, output_dir, iterations, audio
 
 SPEED_TARGET_SEC = 60.0
 SPEED_PROTOCOL_VERSION = 3
-# One name per workload: ffmpeg_probe caches durations by path, so a reused
-# name would get the length of another clip.
-_workload_ids = itertools.count()
 
 
 def timing_file_identity(path):
@@ -758,14 +754,15 @@ def decoder_timing_protocol(decoder, source, iterations, target_seconds, workers
 
 
 @contextmanager
-def prepared_decode_input(decoder, source, output_dir, target_seconds=SPEED_TARGET_SEC):
-    """Stream-copy a timing workload before measurements, and clean it up."""
+def prepared_decode_input(decoder, source, output_dir, target_seconds=SPEED_TARGET_SEC, clip_seconds=None):
+    """Stream-copy a timing workload before measurements, and clean it up.
+    clip_seconds is the length of the audio that was encoded. Without it FFmpeg
+    has to tell, which guesses for raw AAC and cannot read some xHE-AAC files."""
     if target_seconds <= 0:
         raise ValueError("target_seconds must be positive")
     paths = []
-    did_loop = False
     current = source
-    tag = f"{os.getpid()}_{next(_workload_ids)}"
+    tag = f"{os.getpid()}_{threading.get_ident()}"
     try:
         if getattr(decoder, "requires_adts", False) and source.lower().endswith((".m4a", ".mp4")):
             current = os.path.join(output_dir, f"speed_demux_{tag}.aac")
@@ -774,24 +771,22 @@ def prepared_decode_input(decoder, source, output_dir, target_seconds=SPEED_TARG
                             "-c:a", "copy", current], capture_output=True, check=False)
             if res.returncode != 0:
                 raise RuntimeError("Timing demux failed")
-        one_pass = ffmpeg_probe(current)
+        one_pass = clip_seconds or ffmpeg_probe(source)
         if not one_pass or one_pass <= 0:
             raise RuntimeError("Cannot determine timing input duration")
-        duration = one_pass
-        if one_pass < target_seconds:
+        loops = max(1, math.ceil(target_seconds / one_pass))
+        if loops > 1:
             looped = os.path.join(output_dir, f"speed_loop_{tag}{os.path.splitext(current)[1]}")
             paths.append(looped)
             res = safe_run([get_ffmpeg_path() or "ffmpeg", "-y", "-v", "error", "-stream_loop",
-                            str(math.ceil(target_seconds / one_pass) - 1), "-i", current,
-                            "-c:a", "copy", looped], capture_output=True, check=False)
-            duration = ffmpeg_probe(looped) if res.returncode == 0 else None
-            if not duration or duration <= one_pass:
+                            str(loops - 1), "-i", current, "-c:a", "copy", looped],
+                           capture_output=True, check=False)
+            if res.returncode != 0 or os.path.getsize(looped) <= os.path.getsize(current):
                 raise RuntimeError("Timing stream-copy loop failed")
             current = looped
-            did_loop = True
-        yield {"path": current, "scale": one_pass / duration,
-               "source_duration_seconds": one_pass, "timed_duration_seconds": duration,
-               "looped": did_loop}
+        yield {"path": current, "scale": 1 / loops,
+               "source_duration_seconds": one_pass, "timed_duration_seconds": one_pass * loops,
+               "looped": loops > 1}
     finally:
         for path in paths:
             if os.path.exists(path):
@@ -818,15 +813,13 @@ def time_decoder_serial(decoder, res_item, output_dir, iterations,
     source = res_item.get("aac_path")
     if not source or not os.path.exists(source):
         raise RuntimeError("the encoded file is missing")
-    with prepared_decode_input(decoder, source, output_dir, target_seconds) as prepared:
+    audio_duration = res_item.get("audio_duration")
+    with prepared_decode_input(decoder, source, output_dir, target_seconds, audio_duration) as prepared:
         stats = measure_decode_speed(decoder, prepared["path"], output_dir, iterations, 0, warmups=1,
                                      raise_errors=True)
         if not stats:
             raise RuntimeError("too few iterations to time")
         scale = prepared["scale"]
-        # The probed length of raw AAC is a guess from the bitrate, so the clip's
-        # own length times the number of loops is what the output has to reach.
-        audio_duration = res_item.get("audio_duration")
         if audio_duration:
             _check_timed_length(stats["samples"], audio_duration / scale)
         stats["unscaled_samples_ms"] = stats["samples_ms"]

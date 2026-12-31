@@ -2,7 +2,6 @@ import os
 import tempfile
 import unittest
 from contextlib import contextmanager
-from functools import lru_cache
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -73,25 +72,34 @@ class TestDecoderTiming(unittest.TestCase):
         self.assertEqual(_decode_seconds({"speed_median_ms": 20, "speed_best_ms": 10}), .02)
         self.assertEqual(_decode_seconds({"speed_best_ms": 10}), .01)
 
-    def test_a_loop_is_not_given_the_length_of_the_clip_before(self):
+    def _workload(self, td, **known):
+        """Prepare a clip of 25 s; the copy holds it as often as it is looped."""
+        clip = os.path.join(td, "in.m4a")
+        with open(clip, "wb") as f:
+            f.write(b"x")
+
         def loop(cmd, **kwargs):
-            with open(cmd[-1], "w") as f:
-                f.write(str(lengths[cmd[cmd.index("-i") + 1]] * (int(cmd[cmd.index("-stream_loop") + 1]) + 1)))
+            with open(cmd[-1], "wb") as f:
+                f.write(b"x" * (int(cmd[cmd.index("-stream_loop") + 1]) + 1))
             return SimpleNamespace(returncode=0)
 
-        @lru_cache
-        def probe(path):
-            if path in lengths:
-                return lengths[path]
-            with open(path) as f:
-                return float(f.read())
+        with patch.object(dec, "ffmpeg_probe", return_value=25) as probe, \
+             patch.object(dec, "safe_run", side_effect=loop), \
+             dec.prepared_decode_input(SimpleNamespace(requires_adts=False), clip, td, 60, **known) as p:
+            return p, os.path.getsize(p["path"]), probe.call_args_list, clip
 
-        lengths = {"a.m4a": 30, "b.m4a": 25}
-        with tempfile.TemporaryDirectory() as td, patch.object(dec, "ffmpeg_probe", probe), \
-             patch.object(dec, "safe_run", side_effect=loop):
-            for clip, seconds in (("a.m4a", 60), ("b.m4a", 75)):
-                with dec.prepared_decode_input(SimpleNamespace(requires_adts=False), clip, td, 60) as p:
-                    self.assertEqual(p["timed_duration_seconds"], seconds)
+    def test_a_known_length_is_not_probed(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, copies, probed, _ = self._workload(td, clip_seconds=20)
+        self.assertEqual((copies, probed), (3, []))
+        self.assertAlmostEqual(p["scale"], 1 / 3)
+        self.assertEqual(p["timed_duration_seconds"], 60)
+
+    def test_only_the_source_is_probed_for_an_unknown_length(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, copies, probed, clip = self._workload(td)
+        self.assertEqual((copies, [c.args for c in probed]), (3, [(clip,)]))
+        self.assertEqual(p["timed_duration_seconds"], 75)
 
     def test_loop_failure_cleans_prepared_file(self):
         with tempfile.TemporaryDirectory() as td:
