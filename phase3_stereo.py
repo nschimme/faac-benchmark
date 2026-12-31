@@ -389,18 +389,19 @@ def _is_ffmpeg_backend(name):
     return name == "ffmpeg" or str(name).endswith("->ffmpeg")
 
 
-def icc_scores(ref_wav, deg_wav, deg_decoder, aac_path, tmpdir, channels):
+def icc_scores(ref_wav, deg_wav, deg_decoder, aac_path, tmpdir, channels, ffmpeg=True):
     """The stereo-axis record for one clip: the scoring decoder's band errors and FFmpeg's, so a
     change that only a spec-following decoder realises is not credited on its own. The codec
     family (LC or HE) is not stored here: the results matrix already carries the stream's object
-    type, which is what groups the ladders."""
+    type, which is what groups the ladders. Without ffmpeg only the scoring decoder counts: FFmpeg
+    drops xHE-AAC frames that other decoders play, or has no decoder for it."""
     primary = band_icc_error(ref_wav, deg_wav)
     if primary is None:
         return None
     decoders = {deg_decoder: primary}
     if _is_ffmpeg_backend(deg_decoder):
         decoders["ffmpeg"] = primary
-    else:
+    elif ffmpeg:
         ff_wav, ff_name = decode_audio_info(aac_path, tmpdir, "deg_ff", channels=channels, decoder=None)
         ff = band_icc_error(ref_wav, ff_wav) if ff_wav else None
         if ff is not None:
@@ -441,7 +442,7 @@ def reference_key(entry, external_data_dir):
 
 def compute_single(key, aac_path, ref_wav_path, external_data_dir, ref_path=None,
                     ref_cache_dir=None, want_ic=True, want_transient=True, channels=2, decoder=None,
-                    want_pre_echo=True, want_bands=True):
+                    want_pre_echo=True, want_bands=True, ffmpeg_bands=True):
     with tempfile.TemporaryDirectory() as td:
         if ref_wav_path and os.path.exists(ref_wav_path):
             ref_wav = ref_wav_path
@@ -471,7 +472,7 @@ def compute_single(key, aac_path, ref_wav_path, external_data_dir, ref_path=None
                 print(f"  coherence error for {key}: {e}")
         if want_bands:
             try:
-                bands = {"ic_icc": icc_scores(ref_wav, deg_wav, deg_decoder, aac_path, td, channels)}
+                bands = {"ic_icc": icc_scores(ref_wav, deg_wav, deg_decoder, aac_path, td, channels, ffmpeg_bands)}
             except Exception as e:
                 print(f"  band coherence error for {key}: {e}")
 
@@ -614,6 +615,7 @@ def main():
                     decoder_inst,
                     want_transient and not has_current_post_onset(entry),
                     want_ic and bands_pending(entry),
+                    SCENARIOS.get(entry.get("scenario"), {}).get("object_type") != "xhe-aac",
                 ): k
                 for k, (entry, aac_path) in resolved.items()
             }
