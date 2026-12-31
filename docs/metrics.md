@@ -96,7 +96,7 @@ Evaluating quality at a fixed target bitrate can be misleading because encoders 
 - **Positive BD-rate (%)**: **Inferior efficiency.** The candidate encoder requires more bits to reach equal quality.
 
 ### Curve Fitting & Profile Segmentation
-BD-rate models rate-quality curves across bitrates with monotone piecewise-linear interpolation through every rung. Least-squares cubics swing between unevenly spaced rungs near MOS saturation, and PCHIP's non-local knot slopes bow an unchanged lower interval upward when only an upper rung improves — both can score a dominating candidate as a loss, while piecewise-linear cannot. Curves are segmented by codec profile (e.g., Low Complexity LC vs. High Efficiency HE-AAC) to ensure fair comparisons within identical coding profiles.
+BD-rate models rate-quality curves across bitrates with monotone piecewise-linear interpolation through every rung. Least-squares cubics swing between unevenly spaced rungs near MOS saturation, and PCHIP's non-local knot slopes bow an unchanged lower interval upward when only an upper rung improves — both can score a dominating candidate as a loss, while piecewise-linear cannot. Non-monotone rungs are dropped from both curves together so dominance still holds under MOS noise, and integration is bounded by the shared MOS overlap (gains above the baseline's top rung are not credited). Older PCHIP BD-rate figures are not directly comparable to piecewise-linear ones; re-score both sides when comparing. Curves are segmented by codec profile (e.g., Low Complexity LC vs. High Efficiency HE-AAC) to ensure fair comparisons within identical coding profiles.
 
 ---
 

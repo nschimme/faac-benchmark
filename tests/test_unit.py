@@ -1779,6 +1779,20 @@ class TestBdRateDominance(unittest.TestCase):
         self.assertIsNotNone(bd)
         self.assertLess(bd, 0.0)
 
+    def test_non_monotone_rung_dropped_from_both_curves(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        base = [(16.0, 3.00), (48.0, 2.99), (64.0, 4.00)]
+        cand = [(16.0, 3.00), (48.0, 3.01), (64.0, 4.00)]
+        bd = bd_rate_curve(base, cand)
+        self.assertIsNotNone(bd)
+        self.assertLessEqual(bd, 0.0)
+
+        cand_better = [(16.0, 3.00), (48.0, 3.01), (64.0, 4.10)]
+        bd_better = bd_rate_curve(base, cand_better)
+        self.assertIsNotNone(bd_better)
+        self.assertLess(bd_better, 0.0)
+
     def test_non_monotone_rung_is_dropped_not_fatal(self):
         sys.path.insert(0, os.path.join(REPO, "scripts"))
         from bd_rate import bd_rate_curve

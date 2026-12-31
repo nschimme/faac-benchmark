@@ -39,8 +39,12 @@ only the top rung improves, the flatter upper secant slope bows the wider
 lower interval upward. On nschimme/faac#285 the 3-rung audio_32k/HE-AAC v1
 ladder (16k, 48k, 64k) had 16k and 48k bit-exact and 64k +0.011* (25/0
 wins/losses) yet PCHIP scored +0.704% (e.g. +13.77% on a single dominating
-curve). Piecewise-linear interpolation is strictly local and guarantees a
-candidate that dominates at every rung can never score worse.
+curve). Piecewise-linear interpolation is strictly local, and non-monotone
+rungs are dropped from both curves together so neither can interpolate across
+a gap the other kept; together those guarantee a candidate that dominates at
+every rung can never score worse. Note that integration stops at the highest
+MOS both curves share, so quality gained above the baseline's top rung is not
+credited.
 """
 
 import argparse
@@ -169,21 +173,25 @@ def find_ladders(base_by_scen, cand_by_scen, min_rungs=MIN_RUNGS):
     return ladders, notes
 
 
-def _monotone_points(points):
-    """(mos, log10 rate) arrays with MOS strictly increasing in rate.
+def _monotone_pairs(base_points, cand_points):
+    """Paired (mos, log10 rate) arrays with MOS strictly increasing in both.
 
-    Sorted by bitrate. A rung that does not raise MOS over every cheaper rung
-    says nothing about the rate needed for a quality already reached, and it
-    would make the curve multi-valued, so it is dropped.
+    Sorted by baseline bitrate. Any rung where either curve fails to raise
+    MOS over the last kept rung is dropped from BOTH curves so neither can
+    interpolate across a gap the other kept (which can invert dominance).
     """
     import numpy as np
-    mos, lr, best = [], [], None
-    for rate, m in sorted(points, key=lambda p: p[0]):
-        if best is None or m > best:
-            mos.append(m)
-            lr.append(np.log10(rate))
-            best = m
-    return np.array(mos, dtype=float), np.array(lr, dtype=float)
+    b_mos, b_lr, c_mos, c_lr = [], [], [], []
+    best_b = best_c = None
+    for (br, bm), (cr, cm) in sorted(zip(base_points, cand_points), key=lambda p: p[0][0]):
+        if (best_b is None or bm > best_b) and (best_c is None or cm > best_c):
+            b_mos.append(bm)
+            b_lr.append(np.log10(br))
+            c_mos.append(cm)
+            c_lr.append(np.log10(cr))
+            best_b, best_c = bm, cm
+    return (np.array(b_mos, dtype=float), np.array(b_lr, dtype=float),
+            np.array(c_mos, dtype=float), np.array(c_lr, dtype=float))
 
 
 def bd_rate_curve(base_points, cand_points):
@@ -200,8 +208,7 @@ def bd_rate_curve(base_points, cand_points):
            for p in list(base_points) + list(cand_points)):
         return None
 
-    b_mos, b_lr = _monotone_points(base_points)
-    c_mos, c_lr = _monotone_points(cand_points)
+    b_mos, b_lr, c_mos, c_lr = _monotone_pairs(base_points, cand_points)
     if len(b_mos) < 2 or len(c_mos) < 2:
         return None
 
