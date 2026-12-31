@@ -1830,7 +1830,7 @@ class TestBdRateDominance(unittest.TestCase):
         self.assertIsNotNone(bd_128)
         self.assertGreater(bd_128, 0.0)
 
-    def test_non_monotone_rung_is_dropped_not_fatal(self):
+    def test_non_monotone_top_rung_is_not_fatal(self):
         sys.path.insert(0, os.path.join(REPO, "scripts"))
         from bd_rate import bd_rate_curve
         # The top rung scores below the one under it (saturation noise).
