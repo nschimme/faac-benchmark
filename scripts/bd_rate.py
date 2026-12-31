@@ -23,19 +23,24 @@ Positive BD-rate = the candidate needs MORE bits for equal quality = worse.
 
 For each clip, MOS is the independent variable and log10(bitrate) the
 dependent one. Each build's rate-quality curve is interpolated through its
-rungs with a monotone piecewise cubic (PCHIP), both are integrated over the
-MOS interval the two curves share, and the mean log-rate difference is
-converted back to a percentage.
+rungs with monotone piecewise-linear interpolation, both are integrated
+exactly over the union of knots in the MOS interval the two curves share, and
+the mean log-rate difference is converted back to a percentage.
 
-Why PCHIP and not the classic least-squares cubic. A cubic fitted through 4-5
-rungs is free to swing between them, and it does when the rungs are unevenly
-spaced and MOS saturates at the top -- both true of the VBR ladders, whose -q
-steps are not evenly spaced in rate. On nschimme/faac#595 the 44.1 kHz VBR
-ladder scored +1.07% mean (median -0.21%) with the cubic, driven by clips
-where the candidate used fewer bits AND scored higher at every rung (e.g.
-+11.8% for a clip at -2% bytes, +0.01 MOS on all five rungs). PCHIP passes
-through every rung and never overshoots, so a candidate that dominates at
-every rung cannot come out worse; the same ladder scores -1.87%.
+Why piecewise-linear and not a least-squares cubic or PCHIP. A cubic fitted
+through 4-5 rungs is free to swing between them, and it does when the rungs
+are unevenly spaced and MOS saturates at the top -- on nschimme/faac#595 the
+44.1 kHz VBR ladder scored +1.07% mean (median -0.21%) with the cubic,
+driven by clips where the candidate used fewer bits AND scored higher at every
+rung (e.g. +11.8% for -2% bytes, +0.01 MOS on all five rungs). PCHIP prevents
+overshoot within an interval, yet its interior knot derivatives couple
+adjacent intervals non-locally: when a lower pair of rungs is unchanged and
+only the top rung improves, the flatter upper secant slope bows the wider
+lower interval upward. On nschimme/faac#285 the 3-rung audio_32k/HE-AAC v1
+ladder (16k, 48k, 64k) had 16k and 48k bit-exact and 64k +0.011* (25/0
+wins/losses) yet PCHIP scored +0.704% (e.g. +13.77% on a single dominating
+curve). Piecewise-linear interpolation is strictly local and guarantees a
+candidate that dominates at every rung can never score worse.
 """
 
 import argparse
@@ -188,7 +193,6 @@ def bd_rate_curve(base_points, cand_points):
     too few rungs remain to interpolate.
     """
     import numpy as np
-    from scipy.interpolate import PchipInterpolator
 
     if len(base_points) != len(cand_points) or len(base_points) < 3:
         return None
@@ -206,10 +210,16 @@ def bd_rate_curve(base_points, cand_points):
     if hi <= lo:
         return None
 
-    b_curve = PchipInterpolator(b_mos, b_lr)
-    c_curve = PchipInterpolator(c_mos, c_lr)
-    area_b = b_curve.integrate(lo, hi)
-    area_c = c_curve.integrate(lo, hi)
+    xs = np.unique(np.concatenate((
+        [lo, hi],
+        b_mos[(b_mos > lo) & (b_mos < hi)],
+        c_mos[(c_mos > lo) & (c_mos < hi)],
+    )))
+    by = np.interp(xs, b_mos, b_lr)
+    cy = np.interp(xs, c_mos, c_lr)
+    dx = np.diff(xs)
+    area_b = float(np.sum(0.5 * (by[:-1] + by[1:]) * dx))
+    area_c = float(np.sum(0.5 * (cy[:-1] + cy[1:]) * dx))
 
     avg_diff = (area_c - area_b) / (hi - lo)
     return float((10.0 ** avg_diff - 1.0) * 100.0)
@@ -331,7 +341,7 @@ def format_report(analysis, top=5):
         rungs = ", ".join(seg["rungs"])
         lines.append(f"## BD-rate: {label}")
         lines.append("")
-        lines.append(f"- rungs ({len(seg['rungs'])}, PCHIP): {rungs}")
+        lines.append(f"- rungs ({len(seg['rungs'])}, piecewise-linear): {rungs}")
         st = seg["stats"]
         if not st:
             lines.append("- no clip scored at every rung in both builds")

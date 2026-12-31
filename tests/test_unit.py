@@ -1767,6 +1767,18 @@ class TestBdRateDominance(unittest.TestCase):
         self.assertIsNotNone(bd)
         self.assertLess(bd, 0)
 
+    def test_uneven_three_rung_top_win_is_negative(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        # Lower rungs identical across a wide gap; only the top rung improves.
+        # PCHIP coupled the flatter upper slope into the lower interval and
+        # scored this +13.77% (nschimme/faac#285 audio_32k/HE-AAC v1).
+        base = [(16.0, 2.50), (48.0, 4.10), (64.0, 4.28)]
+        cand = [(16.0, 2.50), (48.0, 4.10), (64.0, 4.55)]
+        bd = bd_rate_curve(base, cand)
+        self.assertIsNotNone(bd)
+        self.assertLess(bd, 0.0)
+
     def test_non_monotone_rung_is_dropped_not_fatal(self):
         sys.path.insert(0, os.path.join(REPO, "scripts"))
         from bd_rate import bd_rate_curve
