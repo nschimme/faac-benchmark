@@ -23,19 +23,30 @@ Positive BD-rate = the candidate needs MORE bits for equal quality = worse.
 
 For each clip, MOS is the independent variable and log10(bitrate) the
 dependent one. Each build's rate-quality curve is interpolated through its
-rungs with a monotone piecewise cubic (PCHIP), both are integrated over the
-MOS interval the two curves share, and the mean log-rate difference is
-converted back to a percentage.
+rungs with monotone piecewise-linear interpolation, both are integrated
+exactly over the union of knots in the MOS interval the two curves share, and
+the mean log-rate difference is converted back to a percentage.
 
-Why PCHIP and not the classic least-squares cubic. A cubic fitted through 4-5
-rungs is free to swing between them, and it does when the rungs are unevenly
-spaced and MOS saturates at the top -- both true of the VBR ladders, whose -q
-steps are not evenly spaced in rate. On nschimme/faac#595 the 44.1 kHz VBR
-ladder scored +1.07% mean (median -0.21%) with the cubic, driven by clips
-where the candidate used fewer bits AND scored higher at every rung (e.g.
-+11.8% for a clip at -2% bytes, +0.01 MOS on all five rungs). PCHIP passes
-through every rung and never overshoots, so a candidate that dominates at
-every rung cannot come out worse; the same ladder scores -1.87%.
+Why piecewise-linear and not a least-squares cubic or PCHIP. A cubic fitted
+through 4-5 rungs is free to swing between them, and it does when the rungs
+are unevenly spaced and MOS saturates at the top -- on nschimme/faac#595 the
+44.1 kHz VBR ladder scored +1.07% mean (median -0.21%) with the cubic,
+driven by clips where the candidate used fewer bits AND scored higher at every
+rung (e.g. +11.8% for -2% bytes, +0.01 MOS on all five rungs). PCHIP prevents
+overshoot within an interval, yet its interior knot derivatives couple
+adjacent intervals non-locally: when a lower pair of rungs is unchanged and
+only the top rung improves, the flatter upper secant slope bows the wider
+lower interval upward. On nschimme/faac#285 the 3-rung audio_32k/HE-AAC v1
+ladder (16k, 48k, 64k) had 16k and 48k bit-exact and 64k +0.011* (25/0
+wins/losses) yet PCHIP scored +0.704% (e.g. +13.77% on a single dominating
+curve). Piecewise-linear interpolation is strictly local, and replacing MOS
+with its running maximum keeps every rung (a rung that fails to raise MOS over
+a cheaper one stays at that MOS while advancing bitrate, so the next rising
+segment charges the wasted bits). Segment-by-segment integration handles the
+resulting flat MOS plateaus directly and guarantees dominance in both
+directions even under MOS noise. Note that integration stops at the highest
+MOS both curves share, so quality gained above the baseline's top rung is not
+credited.
 """
 
 import argparse
@@ -52,7 +63,7 @@ sys.path.insert(0, ROOT_DIR)
 MIN_RUNGS = 3
 
 # Clips whose fitted curves cross so badly that the integral is meaningless.
-# Retained as a count in the report rather than silently dropped.
+# Left out of the mean, but named in the notes rather than silently dropped.
 IMPLAUSIBLE_PCT = 100.0
 
 
@@ -164,21 +175,45 @@ def find_ladders(base_by_scen, cand_by_scen, min_rungs=MIN_RUNGS):
     return ladders, notes
 
 
-def _monotone_points(points):
-    """(mos, log10 rate) arrays with MOS strictly increasing in rate.
+def _running_max_pair(base_points, cand_points):
+    """(b_mos, b_lr, c_mos, c_lr) arrays with MOS replaced by its running max.
 
-    Sorted by bitrate. A rung that does not raise MOS over every cheaper rung
-    says nothing about the rate needed for a quality already reached, and it
-    would make the curve multi-valued, so it is dropped.
+    Rungs are ordered jointly by combined bitrate so both curves stay
+    aligned even if actual bitrates slightly reorder on closely spaced
+    rungs, while remaining symmetric under swapping baseline and candidate.
+    Every rung is kept: a rung that fails to raise MOS over a cheaper one
+    stays at that MOS while advancing bitrate, so the next rising segment
+    starts from that higher bitrate and charges the wasted bits.
     """
     import numpy as np
-    mos, lr, best = [], [], None
-    for rate, m in sorted(points, key=lambda p: p[0]):
-        if best is None or m > best:
-            mos.append(m)
-            lr.append(np.log10(rate))
-            best = m
-    return np.array(mos, dtype=float), np.array(lr, dtype=float)
+    pairs = sorted(zip(base_points, cand_points), key=lambda p: p[0][0] + p[1][0])
+    b_mos = np.maximum.accumulate([float(p[0][1]) for p in pairs])
+    b_lr = np.log10([float(p[0][0]) for p in pairs])
+    c_mos = np.maximum.accumulate([float(p[1][1]) for p in pairs])
+    c_lr = np.log10([float(p[1][0]) for p in pairs])
+    return b_mos, b_lr, c_mos, c_lr
+
+
+def _integrate_piecewise_linear(mos, lr, lo, hi):
+    """Exact integral of the piecewise-linear curve (mos, lr) over [lo, hi].
+
+    Repeated MOS values (vertical jumps at a plateau) have zero width and
+    contribute nothing; the next rising segment starts from the bitrate at
+    the end of the plateau.
+    """
+    area = 0.0
+    for i in range(len(mos) - 1):
+        x0, x1 = mos[i], mos[i + 1]
+        if x1 <= x0 or x1 <= lo or x0 >= hi:
+            continue
+        a = lo if lo > x0 else x0
+        b = hi if hi < x1 else x1
+        y0, y1 = lr[i], lr[i + 1]
+        slope = (y1 - y0) / (x1 - x0)
+        ya = y0 + slope * (a - x0)
+        yb = y0 + slope * (b - x0)
+        area += 0.5 * (ya + yb) * (b - a)
+    return float(area)
 
 
 def bd_rate_curve(base_points, cand_points):
@@ -187,29 +222,21 @@ def bd_rate_curve(base_points, cand_points):
     Returns a percentage, or None when the curves share no quality overlap or
     too few rungs remain to interpolate.
     """
-    import numpy as np
-    from scipy.interpolate import PchipInterpolator
-
     if len(base_points) != len(cand_points) or len(base_points) < 3:
         return None
     if any(p[0] is None or p[0] <= 0 or p[1] is None
            for p in list(base_points) + list(cand_points)):
         return None
 
-    b_mos, b_lr = _monotone_points(base_points)
-    c_mos, c_lr = _monotone_points(cand_points)
-    if len(b_mos) < 2 or len(c_mos) < 2:
-        return None
+    b_mos, b_lr, c_mos, c_lr = _running_max_pair(base_points, cand_points)
 
-    lo = max(b_mos.min(), c_mos.min())
-    hi = min(b_mos.max(), c_mos.max())
+    lo = max(b_mos[0], c_mos[0])
+    hi = min(b_mos[-1], c_mos[-1])
     if hi <= lo:
         return None
 
-    b_curve = PchipInterpolator(b_mos, b_lr)
-    c_curve = PchipInterpolator(c_mos, c_lr)
-    area_b = b_curve.integrate(lo, hi)
-    area_c = c_curve.integrate(lo, hi)
+    area_b = _integrate_piecewise_linear(b_mos, b_lr, lo, hi)
+    area_c = _integrate_piecewise_linear(c_mos, c_lr, lo, hi)
 
     avg_diff = (area_c - area_b) / (hi - lo)
     return float((10.0 ** avg_diff - 1.0) * 100.0)
@@ -218,16 +245,19 @@ def bd_rate_curve(base_points, cand_points):
 def bd_rate_ladder(base_by_scen, cand_by_scen, rungs):
     """Per-clip BD-rate across one ladder.
 
-    Returns (results, skipped) where results is [(filename, bdrate)] for every
-    clip present, decodable and scored at every rung in both builds.
+    Returns (results, skipped, implausible) where results is
+    [(filename, bdrate)] for every clip present, decodable and scored at every
+    rung in both builds. skipped counts the clips left out; implausible lists
+    those of them whose BD-rate is past IMPLAUSIBLE_PCT.
     """
     results = []
+    implausible = []
     skipped = 0
 
     sets = []
     for r in rungs:
         if r not in base_by_scen or r not in cand_by_scen:
-            return [], 0
+            return [], 0, []
         sets.append(set(base_by_scen[r]) & set(cand_by_scen[r]))
     common = set.intersection(*sets) if sets else set()
 
@@ -251,10 +281,12 @@ def bd_rate_ladder(base_by_scen, cand_by_scen, rungs):
         bd = bd_rate_curve(base_pts, cand_pts)
         if bd is None or abs(bd) > IMPLAUSIBLE_PCT:
             skipped += 1
+            if bd is not None:
+                implausible.append((fn, bd))
             continue
         results.append((fn, bd))
 
-    return results, skipped
+    return results, skipped, implausible
 
 
 def summarize(results):
@@ -294,15 +326,26 @@ def analyze(base_matrix, cand_matrix, min_rungs=MIN_RUNGS):
 
     segments = []
     for lad in ladders:
-        results, skipped = bd_rate_ladder(
+        results, skipped, implausible = bd_rate_ladder(
             base_by_scen, cand_by_scen, lad["rungs"])
         stats = summarize(results)
+        if implausible:
+            worst = sorted(implausible, key=lambda r: -abs(r[1]))
+            named = ", ".join(f"{fn} {bd:+.0f}%" for fn, bd in worst[:3])
+            more = f" and {len(worst) - 3} more" if len(worst) > 3 else ""
+            # First, so the routine ladder exclusions do not bury it.
+            notes.insert(
+                0,
+                f"{lad['corpus']} / {lad['object_type'] or 'object type unrecorded'}: "
+                f"{len(worst)} clip(s) beyond ±{IMPLAUSIBLE_PCT:.0f}% left out "
+                f"of the mean: {named}{more}")
         segments.append({
             "corpus": lad["corpus"],
             "object_type": lad["object_type"],
             "rungs": lad["rungs"],
             "clips": results,
             "skipped": skipped,
+            "implausible": implausible,
             "stats": stats,
         })
     return {"segments": segments, "notes": notes}
@@ -331,7 +374,7 @@ def format_report(analysis, top=5):
         rungs = ", ".join(seg["rungs"])
         lines.append(f"## BD-rate: {label}")
         lines.append("")
-        lines.append(f"- rungs ({len(seg['rungs'])}, PCHIP): {rungs}")
+        lines.append(f"- rungs ({len(seg['rungs'])}, piecewise-linear): {rungs}")
         st = seg["stats"]
         if not st:
             lines.append("- no clip scored at every rung in both builds")

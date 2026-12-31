@@ -1767,13 +1767,114 @@ class TestBdRateDominance(unittest.TestCase):
         self.assertIsNotNone(bd)
         self.assertLess(bd, 0)
 
-    def test_non_monotone_rung_is_dropped_not_fatal(self):
+    def test_uneven_three_rung_top_win_is_negative(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        # Lower rungs identical across a wide gap; only the top rung improves.
+        # PCHIP coupled the flatter upper slope into the lower interval and
+        # scored this +13.77% (nschimme/faac#285 audio_32k/HE-AAC v1).
+        base = [(16.0, 2.50), (48.0, 4.10), (64.0, 4.28)]
+        cand = [(16.0, 2.50), (48.0, 4.10), (64.0, 4.55)]
+        bd = bd_rate_curve(base, cand)
+        self.assertIsNotNone(bd)
+        self.assertLess(bd, 0.0)
+
+    def test_non_monotone_middle_rung_dominance(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        base = [(16.0, 3.00), (48.0, 2.99), (64.0, 4.00)]
+        cand = [(16.0, 3.00), (48.0, 3.01), (64.0, 4.00)]
+        bd = bd_rate_curve(base, cand)
+        self.assertIsNotNone(bd)
+        self.assertLess(bd, 0.0)
+        bd_rev = bd_rate_curve(cand, base)
+        self.assertIsNotNone(bd_rev)
+        self.assertGreater(bd_rev, 0.0)
+
+        cand_better = [(16.0, 3.00), (48.0, 3.01), (64.0, 4.10)]
+        bd_better = bd_rate_curve(base, cand_better)
+        self.assertIsNotNone(bd_better)
+        self.assertLess(bd_better, 0.0)
+        bd_better_rev = bd_rate_curve(cand_better, base)
+        self.assertIsNotNone(bd_better_rev)
+        self.assertGreater(bd_better_rev, 0.0)
+
+    def test_paired_rate_reordering_dominance(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        # Closely spaced rungs where candidate actual bitrates invert order
+        # (132.95 > 131.88) while dominating base at every rung.
+        base = [(64.0, 3.50), (134.88, 4.40), (136.08, 4.20), (180.0, 4.80)]
+        cand = [(63.0, 3.55), (132.95, 4.42), (131.88, 4.25), (178.0, 4.85)]
+        bd = bd_rate_curve(base, cand)
+        bd_rev = bd_rate_curve(cand, base)
+        self.assertIsNotNone(bd)
+        self.assertIsNotNone(bd_rev)
+        self.assertLessEqual(bd, 0.0)
+        self.assertGreaterEqual(bd_rev, 0.0)
+
+    def test_candidate_drop_below_cheaper_rung_is_positive(self):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from bd_rate import bd_rate_curve
+        # 48k drops from 4.10 to 2.40 (below 16k's 2.50): must count as a loss.
+        base_48 = [(16.0, 2.50), (48.0, 4.10), (64.0, 4.28)]
+        cand_48 = [(16.0, 2.50), (48.0, 2.40), (64.0, 4.28)]
+        bd_48 = bd_rate_curve(base_48, cand_48)
+        self.assertIsNotNone(bd_48)
+        self.assertGreater(bd_48, 0.0)
+
+        # 128k drops from 4.50 to 4.39 (below 96k's 4.40): must count as a loss.
+        base_128 = [(64.0, 4.20), (96.0, 4.40), (128.0, 4.50), (160.0, 4.70)]
+        cand_128 = [(64.0, 4.20), (96.0, 4.40), (128.0, 4.39), (160.0, 4.70)]
+        bd_128 = bd_rate_curve(base_128, cand_128)
+        self.assertIsNotNone(bd_128)
+        self.assertGreater(bd_128, 0.0)
+
+    def test_non_monotone_top_rung_is_not_fatal(self):
         sys.path.insert(0, os.path.join(REPO, "scripts"))
         from bd_rate import bd_rate_curve
         # The top rung scores below the one under it (saturation noise).
         base = [(64, 4.30), (96, 4.70), (128, 4.90), (160, 4.89)]
         cand = [(64 * 1.05, 4.30), (96 * 1.05, 4.70), (128 * 1.05, 4.90), (160 * 1.05, 4.89)]
         self.assertAlmostEqual(bd_rate_curve(base, cand), 5.0, delta=0.01)
+
+
+class TestBdRateImplausibleClips(unittest.TestCase):
+    RATES = (16.0, 96.0, 128.0)
+    GOOD = (2.50, 4.10, 4.28)
+    COLLAPSED = (2.50, 2.40, 4.28)
+
+    def _gate(self, base_mos, cand_mos):
+        import compare_results as cr
+
+        def matrix(clips):
+            return {"matrix": {f"s{r:.0f}_{fn}": {
+                "scenario": f"s_{r:.0f}k", "filename": fn, "mos": m, "bitrate": r,
+                "bitrate_target": r, "object_type": "LC"}
+                for fn, mos in clips.items() for r, m in zip(self.RATES, mos)}}
+        suite = {"gates": [], "has_regression": False}
+        with patch.object(cr, "ENABLED_GATES", None):
+            cr.check_bd_rate(suite, matrix(base_mos), matrix(cand_mos))
+        return suite["gates"][0], suite["bd_rate_notes"]
+
+    def test_quiet_when_nothing_is_left_out(self):
+        clips = {"a.wav": self.GOOD, "b.wav": self.GOOD}
+        gate, notes = self._gate(clips, clips)
+        self.assertEqual(gate["status"], "pass")
+        self.assertNotIn("left out", gate["detail"])
+        self.assertEqual(notes, [])
+
+    def test_large_loss_warns_and_names_the_clip(self):
+        gate, notes = self._gate({"a.wav": self.GOOD, "b.wav": self.GOOD},
+                                 {"a.wav": self.GOOD, "b.wav": self.COLLAPSED})
+        self.assertEqual(gate["status"], "warn")
+        self.assertIn("1 clip(s) worse", gate["detail"])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("b.wav +", notes[0])
+
+    def test_loss_on_every_clip_warns_instead_of_skipping(self):
+        gate, _ = self._gate({"b.wav": self.GOOD}, {"b.wav": self.COLLAPSED})
+        self.assertEqual(gate["status"], "warn")
 
 
 class TestBdRateSegmentation(unittest.TestCase):
