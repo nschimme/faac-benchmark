@@ -226,6 +226,12 @@ def check_bd_rate(suite_results, base, cand):
     scored = [seg for seg in analysis["segments"] if seg.get("stats")]
     suite_results["bd_rate_segments"] = scored
     suite_results["bd_rate_notes"] = analysis["notes"]
+    # The mean cannot show a loss too large to be averaged in, so it warns here.
+    lost = [clip for seg in analysis["segments"] for clip, bd in seg["implausible"] if bd > 0]
+    lost_detail = f"{len(lost)} clip(s) worse by over {bdr.IMPLAUSIBLE_PCT:.0f}% left out of the mean"
+    if not scored and lost:
+        add_gate(suite_results, "bd_rate", "warn", lost_detail)
+        return
     if not scored:
         add_gate(suite_results, "bd_rate", "skip",
                  "no ladder with enough rungs at one object type")
@@ -235,12 +241,14 @@ def check_bd_rate(suite_results, base, cand):
     for seg in scored:
         ot = seg["object_type"] or "pooled"
         parts.append(f"{seg['corpus']}/{ot} {seg['stats']['mean']:+.3f}%")
+    if lost:
+        parts.append(lost_detail)
     detail = ", ".join(parts)
 
     worst = max(seg["stats"]["mean"] for seg in scored)
     if worst > BD_RATE_FAIL_PCT:
         add_gate(suite_results, "bd_rate", "fail", detail)
-    elif worst > BD_RATE_WARN_PCT:
+    elif worst > BD_RATE_WARN_PCT or lost:
         add_gate(suite_results, "bd_rate", "warn", detail)
     else:
         add_gate(suite_results, "bd_rate", "pass", detail)

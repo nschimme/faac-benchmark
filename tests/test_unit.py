@@ -1839,6 +1839,44 @@ class TestBdRateDominance(unittest.TestCase):
         self.assertAlmostEqual(bd_rate_curve(base, cand), 5.0, delta=0.01)
 
 
+class TestBdRateImplausibleClips(unittest.TestCase):
+    RATES = (16.0, 96.0, 128.0)
+    GOOD = (2.50, 4.10, 4.28)
+    COLLAPSED = (2.50, 2.40, 4.28)
+
+    def _gate(self, base_mos, cand_mos):
+        import compare_results as cr
+
+        def matrix(clips):
+            return {"matrix": {f"s{r:.0f}_{fn}": {
+                "scenario": f"s_{r:.0f}k", "filename": fn, "mos": m, "bitrate": r,
+                "bitrate_target": r, "object_type": "LC"}
+                for fn, mos in clips.items() for r, m in zip(self.RATES, mos)}}
+        suite = {"gates": [], "has_regression": False}
+        with patch.object(cr, "ENABLED_GATES", None):
+            cr.check_bd_rate(suite, matrix(base_mos), matrix(cand_mos))
+        return suite["gates"][0], suite["bd_rate_notes"]
+
+    def test_quiet_when_nothing_is_left_out(self):
+        clips = {"a.wav": self.GOOD, "b.wav": self.GOOD}
+        gate, notes = self._gate(clips, clips)
+        self.assertEqual(gate["status"], "pass")
+        self.assertNotIn("left out", gate["detail"])
+        self.assertEqual(notes, [])
+
+    def test_large_loss_warns_and_names_the_clip(self):
+        gate, notes = self._gate({"a.wav": self.GOOD, "b.wav": self.GOOD},
+                                 {"a.wav": self.GOOD, "b.wav": self.COLLAPSED})
+        self.assertEqual(gate["status"], "warn")
+        self.assertIn("1 clip(s) worse", gate["detail"])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("b.wav +", notes[0])
+
+    def test_loss_on_every_clip_warns_instead_of_skipping(self):
+        gate, _ = self._gate({"b.wav": self.GOOD}, {"b.wav": self.COLLAPSED})
+        self.assertEqual(gate["status"], "warn")
+
+
 class TestBdRateSegmentation(unittest.TestCase):
     def test_object_types_split_into_separate_ladders(self):
         sys.path.insert(0, os.path.join(REPO, "scripts"))

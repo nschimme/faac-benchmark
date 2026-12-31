@@ -63,7 +63,7 @@ sys.path.insert(0, ROOT_DIR)
 MIN_RUNGS = 3
 
 # Clips whose fitted curves cross so badly that the integral is meaningless.
-# Retained as a count in the report rather than silently dropped.
+# Left out of the mean, but named in the notes rather than silently dropped.
 IMPLAUSIBLE_PCT = 100.0
 
 
@@ -245,16 +245,19 @@ def bd_rate_curve(base_points, cand_points):
 def bd_rate_ladder(base_by_scen, cand_by_scen, rungs):
     """Per-clip BD-rate across one ladder.
 
-    Returns (results, skipped) where results is [(filename, bdrate)] for every
-    clip present, decodable and scored at every rung in both builds.
+    Returns (results, skipped, implausible) where results is
+    [(filename, bdrate)] for every clip present, decodable and scored at every
+    rung in both builds. skipped counts the clips left out; implausible lists
+    those of them whose BD-rate is past IMPLAUSIBLE_PCT.
     """
     results = []
+    implausible = []
     skipped = 0
 
     sets = []
     for r in rungs:
         if r not in base_by_scen or r not in cand_by_scen:
-            return [], 0
+            return [], 0, []
         sets.append(set(base_by_scen[r]) & set(cand_by_scen[r]))
     common = set.intersection(*sets) if sets else set()
 
@@ -278,10 +281,12 @@ def bd_rate_ladder(base_by_scen, cand_by_scen, rungs):
         bd = bd_rate_curve(base_pts, cand_pts)
         if bd is None or abs(bd) > IMPLAUSIBLE_PCT:
             skipped += 1
+            if bd is not None:
+                implausible.append((fn, bd))
             continue
         results.append((fn, bd))
 
-    return results, skipped
+    return results, skipped, implausible
 
 
 def summarize(results):
@@ -321,15 +326,26 @@ def analyze(base_matrix, cand_matrix, min_rungs=MIN_RUNGS):
 
     segments = []
     for lad in ladders:
-        results, skipped = bd_rate_ladder(
+        results, skipped, implausible = bd_rate_ladder(
             base_by_scen, cand_by_scen, lad["rungs"])
         stats = summarize(results)
+        if implausible:
+            worst = sorted(implausible, key=lambda r: -abs(r[1]))
+            named = ", ".join(f"{fn} {bd:+.0f}%" for fn, bd in worst[:3])
+            more = f" and {len(worst) - 3} more" if len(worst) > 3 else ""
+            # First, so the routine ladder exclusions do not bury it.
+            notes.insert(
+                0,
+                f"{lad['corpus']} / {lad['object_type'] or 'object type unrecorded'}: "
+                f"{len(worst)} clip(s) beyond ±{IMPLAUSIBLE_PCT:.0f}% left out "
+                f"of the mean: {named}{more}")
         segments.append({
             "corpus": lad["corpus"],
             "object_type": lad["object_type"],
             "rungs": lad["rungs"],
             "clips": results,
             "skipped": skipped,
+            "implausible": implausible,
             "stats": stats,
         })
     return {"segments": segments, "notes": notes}
