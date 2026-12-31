@@ -104,7 +104,7 @@ class TestCompareDecoders(unittest.TestCase):
             with open(decoders.get_conformance_ref_wav(aac, td, "usac"), "rb") as f:
                 self.assertEqual(f.read(), b"fdk")
 
-    def test_get_audio_es_bytes_mp4_stsz_fallback(self):
+    def test_get_audio_es_bytes_reads_mp4_sample_sizes(self):
         import struct
         def box(btype, body):
             return struct.pack(">I4s", 8 + len(body), btype) + body
@@ -121,9 +121,20 @@ class TestCompareDecoders(unittest.TestCase):
                 f.write(mp4_uniform)
             with open(p2, "wb") as f:
                 f.write(mp4_table)
-            with patch.object(utils, "safe_run", side_effect=RuntimeError("ffprobe failed")):
+            with patch.object(utils, "safe_run", side_effect=AssertionError("ran ffprobe")):
                 self.assertEqual(utils.get_audio_es_bytes(p1), 400)
                 self.assertEqual(utils.get_audio_es_bytes(p2), 60)
+
+    def test_get_audio_es_bytes_probes_what_is_not_an_mp4(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "a.aac")
+            with open(path, "wb") as f:
+                f.write(b"\xff\xf1" * 50)
+            probe = CompletedProcess([], 0, '{"packets": [{"size": "30"}, {"size": "12"}]}', "")
+            with patch.object(utils, "safe_run", return_value=probe):
+                self.assertEqual(utils.get_audio_es_bytes(path), 42)
+            with patch.object(utils, "safe_run", side_effect=RuntimeError("ffprobe failed")):
+                self.assertIsNone(utils.get_audio_es_bytes(path))
 
     def test_speech_preflight_checks_every_selected_scenario(self):
         names = [name for name, cfg in SCENARIOS.items() if cfg["mode"] == "speech"]
