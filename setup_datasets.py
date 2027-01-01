@@ -177,6 +177,7 @@ def resample(
         print(
             f" FFmpeg error during setup: {
                 e.stderr.decode() if e.stderr else e}")
+        raise
 
 
 def get_tier_params(dur):
@@ -601,7 +602,13 @@ def main():
 
         for dirname in todo:
             print(f"\n>>> Building corpus: {dirname}")
-            CORPUS_BUILDERS[dirname][1]()
+            try:
+                CORPUS_BUILDERS[dirname][1]()
+            except BaseException:
+                # Any clip makes a corpus count as built, so a partial one
+                # would stay short of clips for good.
+                shutil.rmtree(os.path.join(BASE_DATA_DIR, dirname), ignore_errors=True)
+                raise
 
         if "audio" in todo:
             # The realistic throughput signals are cut from corpus clips and
