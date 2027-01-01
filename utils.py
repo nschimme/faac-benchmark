@@ -60,7 +60,7 @@ def start_orphan_watchdog():
     """Pool-worker initializer step: exit if the parent dies (SIGKILL, closed terminal)."""
     threading.Thread(target=_exit_when_orphaned, args=(os.getppid(),), daemon=True).start()
 
-def safe_run(cmd, env=None, capture_output=True, check=True, shell=False):
+def safe_run(cmd, env=None, capture_output=True, check=True, shell=False, timeout=None):
     """Safe wrapper for subprocess.run."""
     try:
         return subprocess.run(
@@ -69,7 +69,8 @@ def safe_run(cmd, env=None, capture_output=True, check=True, shell=False):
             capture_output=capture_output,
             check=check,
             text=True,
-            shell=shell
+            shell=shell,
+            timeout=timeout
         )
     except subprocess.CalledProcessError as e:
         if capture_output:

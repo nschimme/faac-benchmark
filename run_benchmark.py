@@ -42,6 +42,7 @@ def main():
     parser.add_argument("--skip-stereo", action="store_true", help="Skip stereo image (inter-channel coherence) computation")
     parser.add_argument("--skip-transient", action="store_true", help="Skip transient fidelity (attack-centroid-shift) computation")
     parser.add_argument("--skip-gapless", action="store_true", help="Skip the gapless-playback check")
+    parser.add_argument("--skip-onesided", action="store_true", help="Skip the one-sided sound check")
     parser.add_argument("--skip-haze", action="store_true", help="Skip the bass-haze check (synthetic clip, faac only)")
     parser.add_argument("--sha", help="Commit SHA to associate with these results")
     parser.add_argument("--scenarios", help="Comma-separated list of scenarios to run")
@@ -289,6 +290,20 @@ def main():
                 for tmp in (snapshot, side):
                     if os.path.exists(tmp):
                         os.remove(tmp)
+
+        # One-sided sounds: a few seconds of synthetic encodes, so it needs no side job.
+        if (args.encoder == "faac" and not args.skip_encode and not args.skip_onesided
+                and os.path.exists(run["output"])):
+            from gapless import faad_bin_args
+            print(">>> One-Sided Sounds")
+            cmd_onesided = [sys.executable, os.path.join(script_dir, "onesided.py"), run["output"],
+                            *faad_bin_args(scoring_decoder, scoring_decoder_bin)]
+            if args.encoder_bin:
+                cmd_onesided.extend(["--encoder-bin", args.encoder_bin])
+            if args.encoder_lib:
+                cmd_onesided.extend(["--encoder-lib", args.encoder_lib])
+            if subprocess.run(cmd_onesided, env=run_env).returncode != 0:
+                print("Warning: the one-sided check failed.")
 
         # Update JSON with decoder metadata
         if os.path.exists(run["output"]):
