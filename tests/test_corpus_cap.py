@@ -36,7 +36,7 @@ class CorpusCapTest(unittest.TestCase):
         self.assertEqual(picked, [files[int(i * step)] for i in range(5)])
 
     def test_capped_music_corpora_keep_the_transient_clips(self):
-        for name in ("audio_32k", "audio_44k1"):
+        for name in ("audio_24k_mono", "audio_32k", "audio_44k1"):
             self.assertEqual(CORPORA[name]["max_clips"], 48)
             self.assertIs(CORPORA[name]["keep"], MUSIC_KEEP)
         self.assertLess(len(MUSIC_KEEP), 48)

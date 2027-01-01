@@ -16,7 +16,7 @@ class TestTiering(unittest.TestCase):
     def test_only_speech_mode_corpora_are_visqol(self):
         self.assertTrue(config.corpus_is_visqol("speech_clean_16k"))
         self.assertTrue(config.corpus_is_visqol("speech_voip_16k"))
-        for key in ("speech_clean_24k", "audio_48k", "audio_44k1", "audio_32k"):
+        for key in ("speech_clean_24k", "audio_48k", "audio_44k1", "audio_32k", "audio_24k_mono"):
             self.assertFalse(config.corpus_is_visqol(key), key)
 
     def test_zimtohrli_corpora_keep_the_full_clip(self):
