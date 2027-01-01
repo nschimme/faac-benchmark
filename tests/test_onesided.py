@@ -1,6 +1,7 @@
 """One-sided sound check: what counts as lost, and what the gate fails."""
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -93,14 +94,36 @@ class GateTests(unittest.TestCase):
 
     def test_a_check_that_did_not_run(self):
         self.assertEqual(self.gate(None, None)[0], "skip")
+        self.assertEqual(self.gate(self.block(a=None), None)[0], "fail")
         self.assertEqual(self.gate(self.block(a=None), {"error": "boom"})[0], "fail")
         self.assertEqual(self.gate({"skipped": "x"}, {"skipped": "x"})[0], "skip")
         self.assertEqual(self.gate(self.block(a=None), {"skipped": "x"})[0], "fail")
 
     def test_no_faad_skips(self):
-        self.assertIn("skipped", onesided.run("/no/such/faac", "/no/such/faad"))
+        self.assertIn("skipped", onesided.run("/no/such/faac", faad_bin="/no/such/faad"))
         with mock.patch.object(onesided, "default_faad3_path", side_effect=RuntimeError("FAAD3 is unavailable")):
             self.assertIn("skipped", onesided.run("/no/such/faac"))
+
+
+class DecodeTests(unittest.TestCase):
+    def problem(self, script):
+        ref, side = onesided.make_cases()["tone R, silence L"]
+        decoder = mock.Mock()
+        decoder.get_run_env.return_value = {}
+        decoder.get_decode_cmd.side_effect = lambda stream, out: [sys.executable, "-c", script, out]
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(onesided, "TIMEOUT_S", 1):
+            return onesided.decode_problem(decoder, "x.m4a", os.path.join(td, "x.wav"), ref, side)
+
+    def test_a_broken_decoder_is_reported_not_raised(self):
+        self.assertIn("exit 3", self.problem("raise SystemExit(3)"))
+        self.assertIn("still running", self.problem("import time; time.sleep(30)"))
+        self.assertIn("decoder failed", self.problem("import sys; open(sys.argv[1], 'w').write('no wav')"))
+
+    def test_a_missing_decoder_is_reported(self):
+        decoder = mock.Mock()
+        decoder.get_run_env.return_value = {}
+        decoder.get_decode_cmd.return_value = ["/no/such/decoder"]
+        self.assertIn("decoder failed", onesided.decode_problem(decoder, "x.m4a", "/no/such/x.wav", None, 0))
 
 
 if __name__ == "__main__":

@@ -292,16 +292,18 @@ def main():
                         os.remove(tmp)
 
         # One-sided sounds: a few seconds of synthetic encodes, so it needs no side job.
-        if args.encoder == "faac" and args.encoder_bin and not args.skip_encode and not args.skip_onesided and os.path.exists(run["output"]):
-            from gapless import faad_bin_args, store_block as store_onesided
-            import onesided
-            try:
-                faad = (faad_bin_args(scoring_decoder, scoring_decoder_bin) or [None])[-1]
-                block = onesided.run(args.encoder_bin, faad)
-            except Exception as e:
-                block = {"error": str(e)}
-                print(f"Warning: one-sided check failed: {e}")
-            store_onesided(run["output"], block, "onesided")
+        if (args.encoder == "faac" and not args.skip_encode and not args.skip_onesided
+                and os.path.exists(run["output"])):
+            from gapless import faad_bin_args
+            print(">>> One-Sided Sounds")
+            cmd_onesided = [sys.executable, os.path.join(script_dir, "onesided.py"), run["output"],
+                            *faad_bin_args(scoring_decoder, scoring_decoder_bin)]
+            if args.encoder_bin:
+                cmd_onesided.extend(["--encoder-bin", args.encoder_bin])
+            if args.encoder_lib:
+                cmd_onesided.extend(["--encoder-lib", args.encoder_lib])
+            if subprocess.run(cmd_onesided, env=run_env).returncode != 0:
+                print("Warning: the one-sided check failed.")
 
         # Update JSON with decoder metadata
         if os.path.exists(run["output"]):

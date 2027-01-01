@@ -99,7 +99,7 @@ jobs:
       # Shown, not enforced: a fault here can be another project's decoder.
       - name: Check one-sided sounds in every decoder
         run: |
-          python3 onesided.py build/faac/src/build/frontend/faac \
+          python3 onesided.py --encoder-bin build/faac/src/build/frontend/faac \
             --faad-bin build/faac/src/build/frontend/faad --all-decoders >> $GITHUB_STEP_SUMMARY || true
 
       - name: Upload Leaderboard Artifact

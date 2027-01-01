@@ -219,7 +219,7 @@ The `onesided` gate fails a file that the baseline got right, and warns about on
 was already wrong. To try an encoder in every installed decoder:
 
 ```sh
-python3 onesided.py path/to/faac --faad-bin path/to/faad --all-decoders
+python3 onesided.py --encoder-bin path/to/faac --faad-bin path/to/faad --all-decoders
 ```
 
 FFmpeg is shown but never counted: 9.1 fails on one-sided xHE-AAC files from several encoders.

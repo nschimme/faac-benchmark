@@ -20,7 +20,6 @@
 
 import argparse
 import itertools
-import json
 import os
 import subprocess
 import sys
@@ -31,6 +30,9 @@ import numpy as np
 import soundfile as sf
 
 from codec_bench.decoders import default_faad3_path
+from codec_bench.encoders import get_encoder_instance
+from gapless import store_block
+from utils import safe_run
 
 RATE = 48000
 SECONDS = 3
@@ -40,10 +42,12 @@ END_S = 0.2
 WINDOW_S = 0.05
 LOST_DB = -6.0
 SHORT_S = 0.05
+TIMEOUT_S = 60
 
-# Profile, kbps. xHE-AAC has the most ways to join a pair, and low and high rates
+# Profile, its name in the report, kbps. xHE-AAC has the most ways to join a pair, and low and high rates
 # take different ones.
-CONFIGS = [("lc", 128), ("he-v1", 48), ("xhe-aac", 48), ("xhe-aac", 96), ("xhe-aac", 160)]
+CONFIGS = [("lc", "lc", 128), ("he", "he-v1", 48),
+           ("usac", "xhe-aac", 48), ("usac", "xhe-aac", 96), ("usac", "xhe-aac", 160)]
 
 # Decoders whose failures are shown but never gated.
 REPORT_ONLY = {"FFmpeg"}
@@ -104,15 +108,30 @@ def decoders(faad_bin, every):
 
 
 def decode_problem(decoder, stream, out, ref, side):
-    cmd = decoder.get_decode_cmd(stream, out)
-    res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60)
-    if res.returncode or not os.path.exists(out):
-        return f"decoder failed (exit {res.returncode})"
-    dec, rate = sf.read(out, dtype="int16", always_2d=True)
+    # A decoder that hangs or writes rubbish must not hide the others' results.
+    try:
+        res = safe_run(decoder.get_decode_cmd(stream, out), env=decoder.get_run_env() or None,
+                       check=False, timeout=TIMEOUT_S)
+        if res.returncode or not os.path.exists(out):
+            return f"decoder failed (exit {res.returncode})"
+        dec, rate = sf.read(out, dtype="int16", always_2d=True)
+    except subprocess.TimeoutExpired:
+        return f"decoder still running after {TIMEOUT_S} s"
+    except (OSError, RuntimeError, ValueError) as e:
+        return f"decoder failed ({e})"
     return judge(ref, dec, rate, side)
 
 
-def run(encoder_bin, faad_bin=None, every=False, workers=4):
+def encode(encoder, src, out, kbps):
+    try:
+        res = safe_run(encoder.get_encode_cmd(src, out, kbps, 2, RATE), env=encoder.get_run_env() or None,
+                       check=False, timeout=TIMEOUT_S)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return res.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0
+
+
+def run(encoder_bin=None, encoder_lib=None, faad_bin=None, every=False, workers=4):
     """{"cases": {"xhe-aac 96k: tone R, silence L": {"FAAD": None or what is wrong}}, ...} or {"skipped": why}"""
     try:
         faad_bin = faad_bin or default_faad3_path()
@@ -120,6 +139,10 @@ def run(encoder_bin, faad_bin=None, every=False, workers=4):
         return {"skipped": str(e)}
     if not os.path.exists(faad_bin):
         return {"skipped": f"no faad at {faad_bin}"}
+    encoders = {profile: get_encoder_instance("faac", binary_path=encoder_bin, lib_override=encoder_lib, profile=profile)
+                for profile, _, _ in CONFIGS}
+    if not encoders["lc"].binary_path:
+        return {"skipped": "no faac"}
     dec = decoders(faad_bin, every)
     cases = make_cases()
     block = {"decoders": list(dec), "cases": {}, "unsupported": []}
@@ -127,27 +150,24 @@ def run(encoder_bin, faad_bin=None, every=False, workers=4):
         for i, (x, _) in enumerate(cases.values()):
             sf.write(os.path.join(td, f"{i}.wav"), x, RATE, subtype="PCM_16")
 
-        def encode(i, profile, kbps, tag=""):
-            out = os.path.join(td, f"{i}-{profile}-{kbps}{tag}.m4a")
-            res = subprocess.run([encoder_bin, "--object-type", profile, "-b", str(kbps), "-o", out,
-                                  os.path.join(td, f"{i}.wav")], capture_output=True, text=True, errors="replace", timeout=60)
-            return out if not res.returncode and os.path.exists(out) and os.path.getsize(out) else None
-
         def one(job):
-            (i, (name, (ref, side))), (profile, kbps) = job
-            stream = encode(i, profile, kbps)
-            if stream is None:
-                return f"{profile} {kbps}k: {name}", {d: "encoder failed" for d in dec}
-            return f"{profile} {kbps}k: {name}", {
+            (i, (name, (ref, side))), (profile, label, kbps) = job
+            stream = os.path.join(td, f"{i}-{profile}-{kbps}.m4a")
+            if not encode(encoders[profile], os.path.join(td, f"{i}.wav"), stream, kbps):
+                return f"{label} {kbps}k: {name}", {d: "encoder failed" for d in dec}
+            return f"{label} {kbps}k: {name}", {
                 d: decode_problem(inst, stream, f"{stream}.{d}.wav", ref, side) for d, inst in dec.items()}
 
         # A build can leave a profile out; one that has it must encode every case.
+        # A legacy faac has no --object-type and would encode LC for all of them.
         configs = []
-        for profile, kbps in CONFIGS:
-            if encode(0, profile, kbps, "-try"):
-                configs.append((profile, kbps))
+        for profile, label, kbps in CONFIGS:
+            enc = encoders[profile]
+            if (profile == "lc" or not enc.legacy) and encode(
+                    enc, os.path.join(td, "0.wav"), os.path.join(td, f"try-{profile}-{kbps}.m4a"), kbps):
+                configs.append((profile, label, kbps))
             else:
-                block["unsupported"].append(f"{profile} {kbps}k")
+                block["unsupported"].append(f"{label} {kbps}k")
         if not configs:
             return {"skipped": "the encoder has none of the profiles"}
         with ThreadPoolExecutor(workers) as pool:
@@ -175,18 +195,28 @@ def render(block):
 
 def main():
     parser = argparse.ArgumentParser(description="One-sided sound check")
-    parser.add_argument("encoder_bin", help="faac binary")
-    parser.add_argument("--faad-bin", help="faad binary (default: the one built next to FAAC)")
+    parser.add_argument("results_json", nargs="?",
+                        help="Results JSON to add the block to, for the gate to judge; without it, print a table")
+    parser.add_argument("--encoder-bin", help="Path to the faac binary (default: the one on PATH)")
+    parser.add_argument("--encoder-lib", help="Path to a libfaac override")
+    parser.add_argument("--faad-bin", help="Path to the faad binary (default: the one built next to FAAC)")
     parser.add_argument("--all-decoders", action="store_true",
                         help="Also decode with FDK, Ittiam, Apple and FFmpeg where they are installed")
-    parser.add_argument("--json", help="Write the result here")
     args = parser.parse_args()
-    block = run(args.encoder_bin, args.faad_bin, args.all_decoders)
-    if args.json:
-        with open(args.json, "w") as f:
-            json.dump(block, f, indent=1)
-    if "skipped" in block:
-        print(f"One-sided sounds: skipped ({block['skipped']})")
+    try:
+        block = run(args.encoder_bin, args.encoder_lib, args.faad_bin, args.all_decoders)
+    except Exception as e:
+        if not args.results_json:
+            raise
+        block = {"error": str(e) or type(e).__name__}
+    if args.results_json:
+        store_block(args.results_json, block, "onesided")
+    if "error" in block or "skipped" in block:
+        print(f"One-sided sounds: {'failed' if 'error' in block else 'skipped'} ({block.get('error') or block['skipped']})")
+        return 1 if "error" in block else 0
+    if args.results_json:
+        for d, bad in problems(block).items():
+            print(f"  {d}: {len(block['cases']) - len(bad)} of {len(block['cases'])} files play right")
         return 0
     print(render(block))
     return 1 if any(bad for d, bad in problems(block).items() if d not in REPORT_ONLY) else 0
