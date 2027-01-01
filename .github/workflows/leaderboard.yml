@@ -96,6 +96,12 @@ jobs:
             --faad-bin build/faac/src/build/frontend/faad \
             --output conformance_ci.md --results-json conformance_ci.json
 
+      # Shown, not enforced: a fault here can be another project's decoder.
+      - name: Check one-sided sounds in every decoder
+        run: |
+          python3 onesided.py build/faac/src/build/frontend/faac \
+            --faad-bin build/faac/src/build/frontend/faad --all-decoders >> $GITHUB_STEP_SUMMARY || true
+
       - name: Upload Leaderboard Artifact
         uses: actions/upload-artifact@v7
         with:

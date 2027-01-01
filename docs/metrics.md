@@ -204,6 +204,26 @@ Old faac decodes by accident of its muxer (1.30: aligned, 1.40: 2048 samples
 late), which is why untagged streams are never required to be exact. The block is
 stored under `gapless` in the results JSON.
 
+## One-sided sounds
+
+Does a loud channel survive next to a quiet one? The corpora have sound on both sides,
+so MOS cannot see a joint-stereo fault that only a one-sided recording shows. FAAC 3.2
+lost the right channel of such files in xHE-AAC with every gate green.
+
+`onesided.py` encodes 18 synthetic three-second sounds (a tone, a high tone or a chord,
+next to silence, dither or a quiet tone, on either side) as AAC-LC, HE-AAC and xHE-AAC,
+and decodes them with FAAD. A file is wrong when the loud channel drops by more than
+6 dB in any 50 ms, the decode is short, or the decoder fails. No MOS, so it takes seconds.
+
+The `onesided` gate fails a file that the baseline got right, and warns about one that
+was already wrong. To try an encoder in every installed decoder:
+
+```sh
+python3 onesided.py path/to/faac --faad-bin path/to/faad --all-decoders
+```
+
+FFmpeg is shown but never counted: 9.1 fails on one-sided xHE-AAC files from several encoders.
+
 ## Decoder output equality
 
 Phase 5 (`phase5_decoder_diff.py`) decodes each selected `.m4a` stream once with

@@ -341,10 +341,10 @@ def faad_bin_args(scoring_decoder, scoring_decoder_bin):
     return []
 
 
-def store_block(path, block):
+def store_block(path, block, key="gapless"):
     with open(path) as f:
         data = json.load(f)
-    data["gapless"] = block
+    data[key] = block
     tmp = str(path) + ".tmp"
     try:
         with open(tmp, "w") as f:

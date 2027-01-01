@@ -634,7 +634,7 @@ def _gapless_tagged(case):
 
 # Gates that earn a report line only when something is wrong. The decision stays
 # in the gates list of the results either way.
-QUIET_GATES = {"gapless", "stereo"}
+QUIET_GATES = {"gapless", "stereo", "onesided"}
 
 
 def gate_is_reported(gate):
@@ -692,6 +692,44 @@ def check_gapless(suite_results, base, cand):
         problems.append(f"{len(lost)} stream(s) lost the baseline's gapless tags: " + ", ".join(lost[:5]))
     add_gate(suite_results, "gapless", "fail" if problems else "pass",
              detail + ("; " + "; ".join(problems) if problems else ", all exact"))
+
+
+def check_onesided(suite_results, base, cand):
+    """Fail when a loud channel next to a quiet one breaks where the baseline got it right."""
+    from onesided import REPORT_ONLY, problems
+    block = cand.get("onesided")
+    if not block:
+        add_gate(suite_results, "onesided", "skip", "no one-sided block in the candidate (check not run)")
+        return
+    if "error" in block:
+        add_gate(suite_results, "onesided", "fail", f"one-sided check did not run: {block['error']}")
+        return
+    base_block = base.get("onesided") or {}
+    if "skipped" in block:
+        ran = "cases" in base_block
+        add_gate(suite_results, "onesided", "fail" if ran else "skip",
+                 block["skipped"] + (", but the baseline ran the check" if ran else ""))
+        return
+    before = problems(base_block) if "cases" in base_block else {}
+    bad = {(d, c): w for d, cs in problems(block).items() if d not in REPORT_ONLY for c, w in cs.items()}
+    new = {k: w for k, w in bad.items() if k[0] in before and k[1] in base_block["cases"] and k[1] not in before[k[0]]}
+    lost = sorted(set(base_block.get("cases", {})) - set(block["cases"]))
+    total = len(block["cases"])
+    detail = f"{total - len({c for _, c in bad})} of {total} one-sided files play right"
+    fixed = {(d, c) for d, cs in before.items() if d in block["decoders"] and d not in REPORT_ONLY for c in cs} - set(bad)
+    if fixed:
+        detail += f", {len({c for _, c in fixed})} fixed"
+    show = lambda items: ", ".join(f"{c} in {d} ({w})" for (d, c), w in sorted(items.items())[:3])
+    if new or lost:
+        if new:
+            detail += f"; {len(new)} broken: {show(new)}"
+        if lost:
+            detail += f"; {len(lost)} no longer encoded: {', '.join(lost[:3])}"
+        add_gate(suite_results, "onesided", "fail", detail)
+    elif bad:
+        add_gate(suite_results, "onesided", "warn", f"{detail}; not new: {show(bad)}")
+    else:
+        add_gate(suite_results, "onesided", "pass", detail)
 
 
 def decoder_lost_quality(case):
@@ -1156,6 +1194,7 @@ def analyze_pair(base_file, cand_file):
     check_haze(suite_results, base, cand)
     check_decoder(suite_results, base, cand)
     check_gapless(suite_results, base, cand)
+    check_onesided(suite_results, base, cand)
 
     return suite_results
 
@@ -1714,7 +1753,7 @@ def main():
                              "(default: report only, do not fail the run)")
     parser.add_argument("--gates", metavar="NAMES",
                         help="Comma-separated gate names allowed to fail "
-                             "(mos, footprint, throughput, bd_rate, haze, decoder, gapless). Default: all. "
+                             "(mos, footprint, throughput, bd_rate, haze, decoder, gapless, onesided). Default: all. "
                              "Unselected gates are reported as skips.")
     parser.add_argument("--footprint-allow", type=int, default=0, metavar="BYTES",
                         help="Accept up to BYTES of .text+.rodata+.data growth without failing. "
