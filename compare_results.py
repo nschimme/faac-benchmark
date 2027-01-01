@@ -696,7 +696,6 @@ def check_gapless(suite_results, base, cand):
 
 def check_onesided(suite_results, base, cand):
     """Fail when a loud channel next to a quiet one breaks where the baseline got it right."""
-    from onesided import REPORT_ONLY, problems
     block = cand.get("onesided") or {"skipped": "no one-sided block in the candidate (check not run)"}
     base_block = base.get("onesided") or {}
     if "error" in block:
@@ -707,6 +706,8 @@ def check_onesided(suite_results, base, cand):
         add_gate(suite_results, "onesided", "fail" if ran else "skip",
                  block["skipped"] + (", but the baseline ran the check" if ran else ""))
         return
+    # Only here: a run without the check, such as footprint alone, may lack its packages.
+    from onesided import REPORT_ONLY, problems
     before = problems(base_block) if "cases" in base_block else {}
     bad = {(d, c): w for d, cs in problems(block).items() if d not in REPORT_ONLY for c, w in cs.items()}
     new = {k: w for k, w in bad.items() if k[0] in before and k[1] in base_block["cases"] and k[1] not in before[k[0]]}
