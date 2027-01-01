@@ -183,9 +183,11 @@ adds a per-family MOS Δ rollup to the summary.
 libfaac AUTO never picks xHE-AAC, so the `*_xhe_*` scenarios name it in an
 `object_type` field and pass `--object-type`; no other scenario may.
 
-* Speech runs at 16 kHz (16k) and 24 kHz (24k, 40k), where xHE-AAC can use its
-  speech mode. Mono music (24k, 40k) shows when it uses that mode wrongly.
-* Stereo music runs from 24k to 88k at 44.1 kHz, up to the last rates with SBR.
+* Speech runs at 16 kHz (16k) and 24 kHz (6k, 24k, 40k), where xHE-AAC can use its
+  speech mode. Mono music (6k, 24k, 40k) shows when it uses that mode wrongly.
+* Stereo music runs from 12k to 88k at 44.1 kHz, up to the last rates with SBR.
+* 6k mono and 12k stereo are the lowest rates xHE-AAC is meant for. `faac` may
+  resample there, so the output can have another rate than the input.
 * They run only when the encoder is built with `-Dencoder-usac=true`; otherwise
   they are skipped with a notice.
 * FAAD3 validates their streams (`--strict`), as FFmpeg drops xHE-AAC frames.

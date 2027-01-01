@@ -456,6 +456,14 @@ SCENARIOS = {
         "bitrate": 16,
         "vbr_q": 44,
         "thresh": 2.5},  # PROVISIONAL
+    # The lowest rates xHE-AAC is meant for, here and in the two ladders below.
+    "24k_mono_xhe_6k": {
+        "mode": "audio",
+        "corpus": "speech_clean_24k",
+        "object_type": "xhe-aac",
+        "bitrate": 6,
+        "vbr_q": 5,
+        "thresh": 2.4},  # PROVISIONAL
     "24k_mono_xhe_24k": {
         "mode": "audio",
         "corpus": "speech_clean_24k",
@@ -470,6 +478,13 @@ SCENARIOS = {
         "bitrate": 40,
         "vbr_q": 204,
         "thresh": 4.0},  # PROVISIONAL
+    "24k_mono_music_xhe_6k": {
+        "mode": "audio",
+        "corpus": "audio_24k_mono",
+        "object_type": "xhe-aac",
+        "bitrate": 6,
+        "vbr_q": 3,
+        "thresh": 2.0},  # PROVISIONAL
     "24k_mono_music_xhe_24k": {
         "mode": "audio",
         "corpus": "audio_24k_mono",
@@ -484,6 +499,13 @@ SCENARIOS = {
         "bitrate": 40,
         "vbr_q": 121,
         "thresh": 3.8},  # PROVISIONAL
+    "44k1_stereo_xhe_12k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 12,
+        "vbr_q": 2,
+        "thresh": 2.0},  # PROVISIONAL
     "44k1_stereo_xhe_24k": {
         "mode": "audio",
         "corpus": "audio_44k1",
