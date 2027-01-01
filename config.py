@@ -125,6 +125,17 @@ CORPORA = {
         "label": "32 kHz Stereo",
         "max_clips": 48,
         "keep": MUSIC_KEEP},
+    # Mono music. xHE-AAC switches to its speech mode by the content, and only
+    # music shows when it does so wrongly.
+    "audio_24k_mono": {
+        "dir": "audio_24k_mono",
+        "rate": 24000,
+        "channels": 1,
+        "source": "music",
+        "family": "24k_mono_music",
+        "label": "24 kHz Mono Music",
+        "max_clips": 48,
+        "keep": MUSIC_KEEP},
     "audio_51": {
         "dir": "audio_51",
         "rate": 44100,
@@ -136,8 +147,8 @@ CORPORA = {
 
 # Report ordering for families: mono speech first (ascending rate), then
 # stereo (ascending rate), then 5.1 surround. Also drives the sort key in utils.
-FAMILY_ORDER = ["16k_mono", "24k_mono", "32k_stereo", "44k1_stereo", "48k_stereo", "44k1_51",
-                "16k_mono_xhe", "24k_mono_xhe", "44k1_stereo_xhe"]
+FAMILY_ORDER = ["16k_mono", "24k_mono", "24k_mono_music", "32k_stereo", "44k1_stereo", "48k_stereo", "44k1_51",
+                "16k_mono_xhe", "24k_mono_xhe", "24k_mono_music_xhe", "44k1_stereo_xhe"]
 
 # vbr_q: FAAC's -q (quantizer quality, 1..5000) chosen so its VBR
 # output lands near this scenario's "bitrate" for representative content --
@@ -452,6 +463,27 @@ SCENARIOS = {
         "bitrate": 24,
         "vbr_q": 64,
         "thresh": 3.0},  # PROVISIONAL
+    "24k_mono_xhe_40k": {
+        "mode": "audio",
+        "corpus": "speech_clean_24k",
+        "object_type": "xhe-aac",
+        "bitrate": 40,
+        "vbr_q": 204,
+        "thresh": 4.0},  # PROVISIONAL
+    "24k_mono_music_xhe_24k": {
+        "mode": "audio",
+        "corpus": "audio_24k_mono",
+        "object_type": "xhe-aac",
+        "bitrate": 24,
+        "vbr_q": 51,
+        "thresh": 3.0},  # PROVISIONAL
+    "24k_mono_music_xhe_40k": {
+        "mode": "audio",
+        "corpus": "audio_24k_mono",
+        "object_type": "xhe-aac",
+        "bitrate": 40,
+        "vbr_q": 121,
+        "thresh": 3.8},  # PROVISIONAL
     "44k1_stereo_xhe_24k": {
         "mode": "audio",
         "corpus": "audio_44k1",
@@ -479,7 +511,15 @@ SCENARIOS = {
         "object_type": "xhe-aac",
         "bitrate": 64,
         "vbr_q": 66,
-        "thresh": 3.6}}  # PROVISIONAL
+        "thresh": 3.6},  # PROVISIONAL
+    # The last SBR rates: from about 92k on xHE-AAC codes stereo without it.
+    "44k1_stereo_xhe_88k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 88,
+        "vbr_q": 84,
+        "thresh": 3.9}}  # PROVISIONAL
 
 # Scoring rates are a property of the METRIC ENGINE, not of the content:
 # ViSQOL speech mode is 16 kHz mono, ViSQOL audio / Zimtohrli are 48 kHz
@@ -544,6 +584,7 @@ CORPUS_GATE = {
     "audio_48k": _MUSIC_GATE,
     "audio_44k1": _MUSIC_GATE,
     "audio_32k": _MUSIC_GATE,
+    "audio_24k_mono": _MUSIC_GATE,
     "audio_51": _AUDIO_51_GATE,
     "speech_clean_16k": _SPEECH_CLEAN_GATE,
     "speech_clean_24k": _SPEECH_CLEAN_GATE,

@@ -14,6 +14,7 @@ next run without re-downloading everything (`--force` rebuilds all).
 | `speech_clean_24k` | `data/external/speech_clean_24k/` | 24 kHz mono | the same, at 24 kHz |
 | `speech_voip_16k` | `data/external/speech/` | 16 kHz mono | TCD-VoIP degraded test set |
 | `audio_32k` | `data/external/audio_32k/` | 32 kHz stereo | same originals as `audio`, resampled once |
+| `audio_24k_mono` | `data/external/audio_24k_mono/` | 24 kHz mono | same originals as `audio`, resampled once and mixed to mono |
 | `audio_44k1` | `data/external/audio_44k1/` | 44.1 kHz stereo | same originals as `audio`, resampled once |
 | `audio_48k` | `data/external/audio/` | 48 kHz stereo | PMLT2014 + SoundExpert + IgorCPBLT2020 + Kamedo2PLT2012 + IgorCPLT2011-96kbps (3 of 20 clips, see `CLIP_INCLUDE`) |
 | `audio_51` | `data/external/audio_51/` | 44.1 kHz 5.1 surround | FFmpeg Multichannel 6 Channel ID |
@@ -182,6 +183,9 @@ adds a per-family MOS Δ rollup to the summary.
 libfaac AUTO never picks xHE-AAC, so the `*_xhe_*` scenarios name it in an
 `object_type` field and pass `--object-type`; no other scenario may.
 
+* Speech runs at 16 kHz (16k) and 24 kHz (24k, 40k), where xHE-AAC can use its
+  speech mode. Mono music (24k, 40k) shows when it uses that mode wrongly.
+* Stereo music runs from 24k to 88k at 44.1 kHz, up to the last rates with SBR.
 * They run only when the encoder is built with `-Dencoder-usac=true`; otherwise
   they are skipped with a notice.
 * FAAD3 validates their streams (`--strict`), as FFmpeg drops xHE-AAC frames.

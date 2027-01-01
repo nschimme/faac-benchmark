@@ -442,7 +442,7 @@ def derives_from_original(src_rate, rate):
     return src_rate >= rate
 
 
-def setup_derived_audio(dest_name, rate):
+def setup_derived_audio(dest_name, rate, channels=2):
     """Build a music corpus at `rate`, resampling each original once.
 
     Downsampling is honest here -- the derived file is itself the reference
@@ -460,11 +460,11 @@ def setup_derived_audio(dest_name, rate):
             print(f"  [{i + 1}/{len(sources)}] Processing {out_name} from the original "
                   f"({src_rate} Hz)...")
             start, duration, loop = tier_params_for(dest_name, dur)
-            resample(src, out, rate, 2, start=start, duration=duration, loop=loop, hq=True)
+            resample(src, out, rate, channels, start=start, duration=duration, loop=loop, hq=True)
         else:
             print(f"  [{i + 1}/{len(sources)}] Processing {out_name} from the 48 kHz clip "
                   f"(source is {src_rate} Hz)...")
-            resample(os.path.join(audio_dir, out_name), out, rate, 2, hq=True)
+            resample(os.path.join(audio_dir, out_name), out, rate, channels, hq=True)
 
 
 def setup_throughput_signals():
@@ -561,12 +561,13 @@ CORPUS_BUILDERS = {
     # guarantees exists.
     "audio_44k1": (MUSIC_DATASETS, lambda: setup_derived_audio("audio_44k1", 44100)),
     "audio_32k": (MUSIC_DATASETS, lambda: setup_derived_audio("audio_32k", 32000)),
+    "audio_24k_mono": (MUSIC_DATASETS, lambda: setup_derived_audio("audio_24k_mono", 24000, 1)),
     "audio_51": ([], setup_audio_51),
 }
 
 # Build order matters: the derived music corpora read data/external/audio.
 BUILD_ORDER = ["audio", "speech", "speech_clean_16k", "speech_clean_24k",
-               "audio_44k1", "audio_32k", "audio_51"]
+               "audio_44k1", "audio_32k", "audio_24k_mono", "audio_51"]
 
 
 def corpus_is_populated(dirname):
