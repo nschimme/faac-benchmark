@@ -163,16 +163,18 @@ def read_stereo(path):
 
 
 def estimate_delay(ref, deg, win=50000, maxlag=4096):
-    """Samples that `deg` lags `ref`, via cross-correlation of the left channel."""
+    """Samples that `deg` lags `ref`, via cross-correlation of the left channel.
+    Negative if it starts early, as when a decoder trims too much."""
     s = loudest_window_start(ref[:max(0, len(deg) - maxlag)], win)
+    before = min(s, maxlag)
     r = ref[s:s + win]
-    d = deg[s:s + win + maxlag]
+    d = deg[s - before:s + win + maxlag]
     if len(d) < len(r):
         return 0
     r = r - r.mean()
     d = d - d.mean()
     corr = fftconvolve(d, r[::-1], mode="valid")
-    return int(np.argmax(corr))
+    return int(np.argmax(corr)) - before
 
 
 def coherence_vectorized(L, R, frame_size):

@@ -144,7 +144,8 @@ class Ladders(unittest.TestCase):
     def test_delay_and_equal_gain_do_not_matter(self):
         src = source(7)
         delayed = np.vstack([np.zeros((88, 2)), src])[: len(src)]
-        for deg in (delayed, src * 2.0, src * 0.5):
+        early = src[3042:]
+        for deg in (delayed, early, src * 2.0, src * 0.5):
             for band, v in self.score(src, deg).items():
                 self.assertLess(v, 1e-3, band)
 
