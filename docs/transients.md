@@ -42,6 +42,26 @@ validated comparison.
 
 ## Merge-decision reports
 
+### Shift over all clips
+
+Each rate-control mode gets one **Attacks** row in the summary, also in the
+consolidated report, when pre-echo or the error after attacks moved over the
+clips as a whole:
+
+- Only pairs whose scores changed count, and each clip counts once, as the mean
+  of its rates. At least 3 clips must have changed.
+- A shift is shown from 0.1 dB, when its 95% interval leaves out zero.
+- Lower is better. If either one got worse, the `transient` gate warns and the
+  row says that it needs a decision. It never fails a run.
+
+The 0.1 dB limit comes from earlier CI runs. In ABR and CBR, a retuned HE-AAC
+crossover moved both means by 0.03 dB or less. Two changes that should act on
+attacks or treble moved the error after attacks by 0.30 to 0.33 dB. In one of
+them no clip reached the 1 dB flag below. None of this has been checked against
+listeners.
+
+### Single clips
+
 The PR summary shows a compact suite-level **Transients (NPER / post-onset
 residual, dB, lower is better)** block beside the stereo diagnostics. The job
 renderer uses the same block with `--baseline baseline.json`, or a supplied
