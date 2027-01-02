@@ -352,8 +352,8 @@ The FAAC benchmark workflow keeps this cross-version FAAD2-vs-FAAD3 comparison
 informational by excluding the `decoder` gate. The per-rate summaries show exact
 PCM match counts and the scores of changed streams. The
 consolidated report uses `compare_results.py` in summary-only mode to roll up
-the ABR and VBR results. It omits decoder and transient details, which remain
-in the per-rate reports.
+the ABR and VBR results. It keeps the one-line [`Attacks` row](transients.md#shift-over-all-clips) and omits the other
+transient details and the decoder details, which remain in the per-rate reports.
 
 The FAAC repository's CI also uses this report action and posts `summary.md` as
 a pull request comment. Its consolidated report invocation should set
@@ -372,6 +372,9 @@ printf '{}\n' > results/decoder-smoke.json
 python3 phase5_decoder_diff.py results/decoder-smoke.json path/to/streams \
   --all-streams --decoder-ref-bin path/to/base/faad --decoder-bin path/to/cand/faad
 ```
+
+The `stereo` and `transient` gates only warn. They mark a loss that MOS hardly
+sees, so that it is decided on and not missed; they never fail a run.
 
 The comparison summary also includes a flag-only suite-level transient block
 when current paired NPER and post-onset residual scores cover at least three

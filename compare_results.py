@@ -44,6 +44,10 @@ TRANSIENT_MIN_EVENTS = 3
 # a cost, flagged only when pre-echo did not buy it (at least 1 dB better).
 # Flags invite review and never gate merges.
 TRANSIENT_FLAG_DB = 1.0
+# The mean change over the clips from which the summary shows it. Changes that are
+# not about attacks moved it by up to 0.03 dB in CI, and ones that are by 0.3 to
+# 0.8 dB. A small shift of nearly every clip never reaches the flag above.
+TRANSIENT_MEAN_DB = 0.1
 
 
 # Footprint gate. Section sums are deterministic for a fixed source and
@@ -317,7 +321,7 @@ def check_stereo_axis(suite_results, base, cand):
             by_word = {}
             for decoder, word, agg, lead in cells:
                 where = f" ({sa.band_label(lead)})" if word != "unchanged" else ""
-                by_word.setdefault(word, []).append(f"{decoder} {agg + 0.0:+.2f}{where}")
+                by_word.setdefault(word, []).append(f"{decoder} {agg + 0.0:+.3f}{where}")
             order = ("closer", "unchanged", "farther")
             parts.append((lad["corpus"].removeprefix("audio_"),
                           ", ".join(f"{word} on {' / '.join(items)}"
@@ -632,9 +636,43 @@ def _gapless_tagged(case):
     return bool(case and (case.get("elst") or case.get("itunsmpb")))
 
 
+def check_transients(suite_results):
+    """Report a shift of pre-echo or of the error after attacks over the clips as a whole.
+
+    Like the stereo image, this is an axis MOS hardly sees. It never fails a run: farther from
+    the source is a trade for the reader to decide.
+    """
+    changed = [p for p in suite_results.get("transients", {}).get("pairs", []) if p["dnper"] or p["dres"]]
+    # The rates of one clip are not independent, so each clip counts once.
+    clips = defaultdict(list)
+    for p in changed:
+        clips[p["clip"]].append(p)
+    if len(clips) < 3:
+        add_gate(suite_results, "transient", "skip", "fewer than 3 clips with attacks changed")
+        return
+
+    better, worse, parts = False, False, []
+    for field, label in (("dnper", "pre-echo"), ("dres", "error after attacks")):
+        ci = bootstrap_mean_ci([sum(p[field] for p in ps) / len(ps) for ps in clips.values()])
+        if abs(ci["mean"]) < TRANSIENT_MEAN_DB or ci["lo"] <= 0 <= ci["hi"]:
+            parts.append(f"{label} unchanged")
+            continue
+        better |= ci["mean"] < 0
+        worse |= ci["mean"] > 0
+        parts.append(f"{label} {ci['mean']:+.2f} dB [{ci['lo']:+.2f}, {ci['hi']:+.2f}]")
+    names = sorted({p["scenario"] for p in changed}, key=get_scenario_sort_key)
+    where = ", ".join(names) if len(names) <= 3 else f"{len(names)} scenarios"
+    text = f"{', '.join(parts)} ({len(clips)} clips, {where})"
+    if worse:
+        text = f"{'a trade' if better else 'worse'}, needs a decision: {text}"
+    add_gate(suite_results, "transient", "warn" if worse else "pass", text)
+    if worse or better:
+        suite_results["transient_row"] = f"{text} {'⚠️' if worse else '🥁'}"
+
+
 # Gates that earn a report line only when something is wrong. The decision stays
 # in the gates list of the results either way.
-QUIET_GATES = {"gapless", "stereo", "onesided"}
+QUIET_GATES = {"gapless", "stereo", "onesided", "transient"}
 
 
 def gate_is_reported(gate):
@@ -829,6 +867,7 @@ def analyze_pair(base_file, cand_file):
         "worst_ic_regression": (0, "N/A"),
         "stereo_axis": None,
         "stereo_row": None,
+        "transient_row": None,
         "tp_reduction": 0,
         "lib_size_chg": 0,
         "lib_text_chg": 0,
@@ -1189,6 +1228,7 @@ def analyze_pair(base_file, cand_file):
     check_throughput(suite_results, base, cand)
     check_bd_rate(suite_results, base, cand)
     check_stereo_axis(suite_results, base, cand)
+    check_transients(suite_results)
     check_haze(suite_results, base, cand)
     check_decoder(suite_results, base, cand)
     check_gapless(suite_results, base, cand)
@@ -1297,7 +1337,7 @@ def aggregate_suite_metrics(items):
     total_clip_wins = total_clip_losses = 0
     total_ic_delta = total_ic_count = 0
     worst_ic_regression = (0, "N/A")
-    stereo_rows = []
+    stereo_rows, transient_rows = [], []
     total_tp_reduction = total_lib_chg = total_lib_text_chg = total_lib_rodata_chg = 0
     n_lib_suites = 0
     total_bitrate_chg = total_bitrate_count = 0
@@ -1330,6 +1370,8 @@ def aggregate_suite_metrics(items):
             worst_ic_regression = data["worst_ic_regression"]
         if data.get("stereo_row") and data["stereo_row"] not in stereo_rows:
             stereo_rows.append(data["stereo_row"])
+        if data.get("transient_row") and data["transient_row"] not in transient_rows:
+            transient_rows.append(data["transient_row"])
         total_tp_reduction += data["tp_reduction"]
         # A scope-mismatched suite compares different sets of libraries; its
         # lib_size_chg is meaningless and must not pollute the average.
@@ -1395,6 +1437,7 @@ def aggregate_suite_metrics(items):
         "total_ic_delta": total_ic_delta, "total_ic_count": total_ic_count,
         "worst_ic_regression": worst_ic_regression,
         "stereo_rows": stereo_rows,
+        "transient_rows": transient_rows,
         "avg_tp_reduction": avg_tp_reduction,
         "avg_lib_chg": avg_lib_chg, "avg_lib_text_chg": avg_lib_text_chg,
         "avg_lib_rodata_chg": avg_lib_rodata_chg,
@@ -1608,6 +1651,9 @@ def render_summary_table(metrics, mos_label, rc_mode, include_transients=True):
     # a decision; the per-band, per-rung figures stay in the collapsed details.
     if metrics.get("stereo_rows"):
         lines.append(f"| **Stereo image** | {' / '.join(metrics['stereo_rows'])} |")
+
+    if metrics.get("transient_rows"):
+        lines.append(f"| **Attacks** | {' / '.join(metrics['transient_rows'])} |")
 
     # Transient detail belongs in per-rate reports, not the consolidated rollup.
     trans_block = metrics.get("transients", {})

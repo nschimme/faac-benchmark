@@ -296,8 +296,8 @@ NPER metric on reference-only fine onsets, with a 6-to-1 ms pre-window and a
 whose reference pre/post ratio is at most -20 dB are eligible; the energy
 floor is -80 dB. Per-channel measurements use a shared global alignment for
 each recording. The value is diagnostic only: it is not an audibility score,
-does not measure attack timing, and does not affect MOS ranking. Standard A/B
-comparison summaries omit transient values; inspect raw per-clip results or
+does not measure attack timing, and does not affect MOS ranking. A/B
+comparisons show [means and flagged clips](transients.md#merge-decision-reports); inspect raw per-clip results or
 the dedicated TNS evaluation evidence for event-level analysis. `–` means
 there is no current scored value; result status and error details distinguish
 a valid empty measurement from a missing or failed one. Attenuation or

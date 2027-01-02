@@ -58,7 +58,7 @@ The frame coherence above is a broadband, time-domain figure, so the low band do
 
 ## Transient Fidelity & Attack Preservation
 
-Percussive attacks can expose two distinct errors: energy may arrive too early before an onset (pre-echo), or the attack may be smeared and arrive late. The scoring pipeline retains these as diagnostics separate from MOS and stereo image fidelity. The leaderboard shows pre-echo in a collapsed diagnostic section; the standard A/B comparison report does not show transient values.
+Percussive attacks can expose two distinct errors: energy may arrive too early before an onset (pre-echo), or the attack may be smeared and arrive late. The scoring pipeline retains these as diagnostics separate from MOS and stereo image fidelity. The leaderboard shows pre-echo in a collapsed diagnostic section; the A/B comparison report shows [a shift over all clips](transients.md#shift-over-all-clips) in one row and single clips in the per-rate reports.
 
 ### Attack-centroid shift
 

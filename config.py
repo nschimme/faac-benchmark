@@ -534,14 +534,28 @@ SCENARIOS = {
         "bitrate": 64,
         "vbr_q": 66,
         "thresh": 3.6},  # PROVISIONAL
-    # The last SBR rates: from about 92k on xHE-AAC codes stereo without it.
+    # SBR stops at about 92k here: the last rate with it, the first without, and a high one.
     "44k1_stereo_xhe_88k": {
         "mode": "audio",
         "corpus": "audio_44k1",
         "object_type": "xhe-aac",
         "bitrate": 88,
         "vbr_q": 84,
-        "thresh": 3.9}}  # PROVISIONAL
+        "thresh": 3.9},  # PROVISIONAL
+    "44k1_stereo_xhe_96k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 96,
+        "vbr_q": 96,
+        "thresh": 3.9},  # PROVISIONAL
+    "44k1_stereo_xhe_128k": {
+        "mode": "audio",
+        "corpus": "audio_44k1",
+        "object_type": "xhe-aac",
+        "bitrate": 128,
+        "vbr_q": 146,
+        "thresh": 4.0}}  # PROVISIONAL
 
 # Scoring rates are a property of the METRIC ENGINE, not of the content:
 # ViSQOL speech mode is 16 kHz mono, ViSQOL audio / Zimtohrli are 48 kHz

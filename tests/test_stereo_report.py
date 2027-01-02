@@ -109,8 +109,12 @@ class Gate(unittest.TestCase):
         self.assertEqual(gate(s)["status"], "pass")
         rows = [l for l in summary(s) if "Stereo image" in l]
         self.assertEqual(len(rows), 1)
-        self.assertIn("closer on faad3 +0.10", rows[0])
+        self.assertIn("closer on faad3 +0.100", rows[0])
         self.assertIn("unchanged on ffmpeg", rows[0])
+
+    def test_a_gain_just_over_the_floor_does_not_read_as_zero(self):
+        s = run(matrix(BASE), matrix(ladder(faad3=0.496, ffmpeg=0.5)))
+        self.assertIn("closer on faad3 +0.004", s["stereo_row"])
 
     def test_a_gain_inside_the_noise_floor_is_not_reported(self):
         s = run(matrix(BASE), matrix(ladder(faad3=0.5 - SA.MDE_STEPS / 2, ffmpeg=0.5)))
